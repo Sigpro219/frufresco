@@ -27640,3 +27640,68 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-718.5`: Opción 2A aplicada (Venta Bruta + `NC Aprobadas` reales vía `isCreditNoteReturn`) y KPIs/Canales con etiquetas honestas y cuadre matemático verificable (`portfolioBuyersCount / totalClientsCount`).
 - `GC-718.6`: Tests unitarios en `tests/commercial/commercialBi718.test.ts` pasando 100%.
 - `GC-718.7`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/commercial/commercialBi718.test.ts`, `npm.cmd run bdd-guard` y `node scripts/audit-bogota-dates.mjs` en `EXIT 0`, certificados por `/goldfish`.
+
+---
+
+### Escenario 719 — Aceleración 10× del Cockpit Comercial BI (Carga Estática/Dinámica + Pool Paralelo + Caché por Rango), Skeleton Limpio en Carga y Popover Interactivo de Canales (`v1.9.719`, 2027-01-02)
+
+#### Contexto & Alcance
+- **Alcance:** 100% código TypeScript/React + tests unitarios (**sin migración de base de datos**).
+- Resuelve 3 problemas de UX y rendimiento en `/admin/commercial` (`src/components/CommercialUnifiedDashboard.tsx`):
+  1. Tooltip nativo `title="..."` ilegible e imposible de apuntar en segmentos pequeños (`0.4%`) de las barras de *Participación Mixta por Canal*.
+  2. Lentitud de 15–25s al cambiar selectores de tiempo (`Hoy / 7D / 15D / 30D / 90D / Histórico`) por re-descarga repetida de 13 consultas estáticas (incluyendo `purchases`) y ~170 round-trips secuenciales de `order_items`/`billing_returns`.
+  3. Sensación de bloqueo cuando se muestran `...` mezclados con cifras congeladas del rango anterior durante la carga.
+
+#### 1. Utilidad Pura de Concurrencia Controlada (`src/lib/commercial/commercialBiUtils.ts`)
+- **`runWithConcurrency<T, R>(items: ReadonlyArray<T>, concurrency: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]>`:**
+  - Si `items.length === 0`, retorna `[]`.
+  - Limita los workers activos simultáneos a `Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length))`.
+  - Envuelve cada invocación del worker en `try/catch` asíncrono y mantiene bandera `failed = true` para detener el despacho de elementos pendientes tras el primer fallo, propagando el primer rechazo sin swallow y preservando el orden exacto de `results[index]` cuando tiene éxito.
+
+#### 2. Arquitectura de Carga Acelerada en `src/components/CommercialUnifiedDashboard.tsx`
+- **Separación Carga Estática vs. Carga por Rango (`13` consultas estáticas):**
+  - `staticDataRef = useRef<StaticBiDataset | null>(null)` almacena el resultado de las **13 consultas independientes del rango** (`profiles` + 12 del `Promise.all`: `products` + `activeProducts`, `commercial_cost_matrix`, `scarcity_locked_skus`, `purchases`, `leads`, `quotes`, `last_weekly_bulletin_dispatch`, `unpricedOrders`, `agreement_clients:*`, `special_agreement_models`, `special_agreement_model_clients`, `preCutPendingOrders`) junto con:
+    `{ todayBogota, profileMap, activeRegisteredClientIds, productMap, activeProducts, matrixCostMap, matrixRecordMap, latestPurchaseMap, latestPurchaseRecordMap, scarcityLockedMap, leadsRaw, quotesRaw, lastBulletinDispatch, validUnpriced, preCutPendingOrders, specialClientSet, specialModelsCount, costIncreases, costDecreases, costFreshnessBase }`.
+  - `leadsRaw` y `quotesRaw` se guardan **crudos** en `StaticBiDataset`; sus métricas (`funnelData`) y alertas de vencimiento (`alertsList`) se derivan **por rango** en cada ejecución.
+  - `costFreshnessBase` guarda únicamente los contadores base (`expiredCount`, `slaExpiredCount`, `dueSoonCount`, `freshCount`, `noRefCount`, `totalCount`) y `expiredProductsBase` (`Array<{ id, name, category, unit, daysOld }>` sin `quantity`); el cruce con `productAgg` del periodo (`criticalExpiredNames` y `highVolumeExpired` en `alert-cost-matrix-expired-urgent`) se calcula **por rango** y se guarda en `RangeBiSnapshot`.
+  - `customer_service_pqrs` (dependiente de `activeProfileIds` del periodo) permanece como consulta **por rango**.
+  - **Trade-off documentado:** Los centinelas tácticos (`unpricedOrders`, `preCutPendingOrders`, `scarcityLockedMap`, `lastBulletinDispatch`) se refrescan al pulsar *Actualizar* (`handleRefresh`) o tras mutaciones en sus modales, no al alternar selectores de tiempo.
+- **Pool Paralelo Controlado (`concurrency = 6` HTTP reales):**
+  - Unificar las tareas atómicas (`currentItems` por slice de 25, `currentReturns` por slice de 25 y `prevItems` por slice de 25 — 1 sola query `fetchAllRows` por tarea) en un único arreglo ejecutado con `runWithConcurrency(tasks, 6, ...)` para garantizar un tope real `<= 6` peticiones HTTP simultáneas, manteniendo `isCreditNoteReturn(ret)` en `billing_returns`.
+- **Validación estricta de errores (`fetchAllRows` y queries Supabase):**
+  - Toda consulta (`profiles`, las 12 estáticas, `orders`, `customer_service_pqrs` y cada tarea de `runWithConcurrency`) debe verificar `if (res.error) throw res.error` **antes** de escribir en `staticDataRef` o `rangeCacheRef`, evitando envenenar cachés con respuestas vacías/truncadas por error.
+- **Caché por `${todayBogota}:${timeRange}` + Guardia Anti-Carrera `reqId`:**
+  - `rangeCacheRef = useRef<Map<string, RangeBiSnapshot>>(new Map())`, donde `RangeBiSnapshot` contiene exactamente `{ kpis, clientsData, topProducts, lowMarginProducts, channelMixData, funnelData, alertsList, geoZones, clientPins, costAlertStats }`.
+  - `requestSeqRef = useRef(0)`: cada ejecución de `fetchAllData(forceRefresh = false)` incrementa `const reqId = ++requestSeqRef.current;`.
+  - Si `staticDataRef.current && staticDataRef.current.todayBogota !== todayBogota`, invalidar `staticDataRef.current = null` y `rangeCacheRef.current.clear()` antes de consultar.
+  - En cache hit (`!forceRefresh && staticDataRef.current && rangeCacheRef.current.has(cacheKey)`): hidratar todos los estados del snapshot en `0 ms`, ejecutar `setLoading(false); setRefreshing(false); return;` (cancelando cualquier fetch previo en vuelo gracias a `reqId`).
+  - En `finally`: ejecutar `if (reqId === requestSeqRef.current) { setLoading(false); setRefreshing(false); }`.
+- **Invalidación Segura & Cero Stale Closure en 3 Modales:**
+  - `handleRefresh` invoca explícitamente `fetchAllData(true)` (jamás pasar `fetchAllData` directo como `onClick`).
+  - Mantener `fetchLatestRef = useRef(fetchAllData)` actualizado en cada render y `preCutRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)` con cleanup en unmount.
+  - Los **3 modales internos** invalidan `staticDataRef.current = null` y `rangeCacheRef.current.clear()` y recargan con `forceRefresh = true`:
+    1. Remisiones `$0` (`handleSaveOrderPrices` → `handleRefresh()`).
+    2. Revisión Pre-Corte (`handleResolvePreCut` → invalida cachés de inmediato y en `setTimeout(900ms)` invoca `fetchLatestRef.current(true)` sobre el `timeRange` vigente).
+    3. Boletín Agro-Comercial (`WeeklyMarketBulletinModal.onDispatchSuccess` → `handleRefresh()`).
+
+#### 3. Skeleton Limpio en Carga (Cero Cifras Viejas Mezcladas)
+- Mientras `loading === true`:
+  - **KPIs 1–4:** No renderizar montos, porcentajes ni conteos del rango previo (ni en el valor principal ni en los pies de tarjeta `Facturado`, `Sin Facturar`, `B2B/Hogar`, `NC Aprobadas`, `Costo vigente`, `pedidos activos`, `habilitados`). Mostrar bloques skeleton limpios usando la clase existente `.shimmer` de `src/app/globals.css` (jamás `animate-pulse` inexistente) + `AntigravityDotsSpinner` conservando `minHeight: '148px'` para cero saltos de layout.
+  - **Participación Mixta por Canal:** Mostrar totales en estado skeleton (`.shimmer`), barras en gris neutro animado y las 3 tarjetas de canal en modo skeleton (conservando estructura y altura), ocultando cifras del periodo previo hasta completar la carga.
+  - Limpiar/bloquear `hoveredBarTooltip` y `hoveredChannelId` mientras `loading === true`.
+
+#### 4. Popover Interactivo de Alto Contraste en Participación Mixta por Canal (`CommercialUnifiedDashboard.tsx`)
+- Retirar el atributo nativo `title={...}` de los segmentos de las barras `Mix de Venta Bruta Total` y `Mix de Utilidad Bruta Estimada`.
+- Estados locales:
+  - `hoveredBarTooltip: { bar: 'sales' | 'profit'; activeChannelId: ChannelPerformanceItem['id'] | null } | null`
+  - `hoveredChannelId: ChannelPerformanceItem['id'] | null`
+- **Hover en toda la barra (sin clipping):** El popover vive en un contenedor wrapper `position: 'relative'` **fuera** del track con `overflow: 'hidden'`, con `pointerEvents: 'none'`, `maxWidth: '100%'`, `boxSizing: 'border-box'` y `zIndex: 40`. Al pasar el cursor o enfocar (`onFocus`/`onBlur`) sobre cualquier parte de la barra, muestra instantáneamente (`backgroundColor: '#0F172A'`, texto `#FFFFFF` WCAG AAA) los **3 canales en tabla compacta** (dot de color + nombre + `%` + monto COP exacto; utilidades `<= 0` en `#FCA5A5` de alto contraste), destacando la fila del segmento bajo el cursor.
+- **Sincronización bidireccional barra ↔ tarjetas:** Al hacer hover en cualquiera de las 3 tarjetas inferiores (`channelMixData.map`), establecer `hoveredChannelId = ch.id` para resaltar su segmento en ambas barras superiores (atenuando los otros 2 segmentos con `opacity: 0.35`) y realzar el borde de la tarjeta activa.
+
+#### 5. Criterios de Aceptación (`GC-719.1` a `GC-719.6`)
+- `GC-719.1`: `runWithConcurrency` en `commercialBiUtils.ts` respeta el límite de concurrencia, preserva orden, soporta array vacío y detiene el despacho ante el primer error propagándolo; validado en `tests/commercial/commercialBi719.test.ts`.
+- `GC-719.2`: `CommercialUnifiedDashboard.tsx` separa las 13 consultas estáticas (`staticDataRef` con `leadsRaw`/`quotesRaw` crudos y `costFreshnessBase` sin `quantity`) de `RangeBiSnapshot` (`rangeCacheRef` con clave `${todayBogota}:${timeRange}`), ejecuta queries atómicas de 25 `order_id`s con `runWithConcurrency(..., 6, ...)`, verifica `.error` antes de cachear, y protege estado/finalización con `requestSeqRef` (`reqId`).
+- `GC-719.3`: `handleRefresh` (invocando `fetchAllData(true)`) y los 3 modales (`handleSaveOrderPrices`, `handleResolvePreCut` con `fetchLatestRef` + cleanup de timer, y `WeeklyMarketBulletinModal.onDispatchSuccess`) invalidan `staticDataRef` y `rangeCacheRef`.
+- `GC-719.4`: Durante `loading === true` no quedan cifras viejas visibles en KPIs 1–4 ni en *Participación Mixta por Canal* (skeleton `.shimmer` manteniendo alturas, sin `animate-pulse`, y hover bloqueado).
+- `GC-719.5`: Las barras de *Participación Mixta por Canal* reemplazan `title` nativo por un popover React `#0F172A` fuera del track `overflow: 'hidden'` (`pointerEvents: 'none'`, `maxWidth: '100%'`, contraste WCAG en utilidades `<= 0` y soporte `onFocus`/`onBlur`), sincronizado con las 3 tarjetas inferiores.
+- `GC-719.6`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/commercial/commercialBi718.test.ts tests/commercial/commercialBi719.test.ts`, `npm.cmd run bdd-guard` y `node scripts/audit-bogota-dates.mjs` en `EXIT 0`, certificados por `/goldfish`.

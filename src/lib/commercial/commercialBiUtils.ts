@@ -245,3 +245,50 @@ export function computeCostedMarginSummary(
         costCoveragePct,
     };
 }
+
+/**
+ * Executes async tasks with bounded concurrency, stop-dispatch on first error, and preserved order.
+ */
+export async function runWithConcurrency<T, R>(
+    items: ReadonlyArray<T>,
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) {
+        return [];
+    }
+
+    const limit = Math.max(1, Math.min(Math.floor(concurrency) || 1, items.length));
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    let failed = false;
+    let hasError = false;
+    let firstError: unknown = null;
+
+    const runWorker = async () => {
+        while (!failed) {
+            const idx = nextIndex++;
+            if (idx >= items.length) {
+                return;
+            }
+            try {
+                results[idx] = await worker(items[idx], idx);
+            } catch (err) {
+                failed = true;
+                if (!hasError) {
+                    hasError = true;
+                    firstError = err;
+                }
+                return;
+            }
+        }
+    };
+
+    await Promise.all(Array.from({ length: limit }, () => runWorker()));
+
+    if (hasError) {
+        throw firstError;
+    }
+
+    return results;
+}

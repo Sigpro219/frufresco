@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { isOrderUnpricedOffAgreement } from '@/lib/commercial/billingOrderUtils';
 import type { PreCutPriceAuditState } from '@/lib/commercial/preCutPriceAudit';
@@ -56,6 +56,7 @@ import {
     normalizeItemWeightKg,
     getBogotaBiDateRanges,
     computeCostedMarginSummary,
+    runWithConcurrency,
 } from '@/lib/commercial/commercialBiUtils';
 import { isCreditNoteReturn } from '@/lib/commercial/pqrAdjustmentEngine';
 import WeeklyMarketBulletinModal from './WeeklyMarketBulletinModal';
@@ -462,6 +463,105 @@ interface FunnelMetrics {
     activePortfolioPenetrationPct: number;
 }
 
+interface ExpiredProductBase {
+    id: string;
+    name: string;
+    category: string;
+    unit: string;
+    daysOld: number;
+}
+
+interface CostFreshnessBase {
+    expiredCount: number;
+    slaExpiredCount: number;
+    dueSoonCount: number;
+    freshCount: number;
+    noRefCount: number;
+    totalCount: number;
+    expiredProductsBase: ExpiredProductBase[];
+}
+
+interface LastBulletinDispatchInfo {
+    dispatched_at: string;
+    week_label: string;
+    author_name: string;
+    clients_count: number;
+    emails_enqueued?: number;
+}
+
+interface StaticBiDataset {
+    todayBogota: string;
+    profileMap: Map<string, any>;
+    activeRegisteredClientIds: Set<string>;
+    productMap: Map<string, any>;
+    activeProducts: any[];
+    matrixCostMap: Map<string, number>;
+    matrixRecordMap: Map<string, any>;
+    latestPurchaseMap: Map<string, number>;
+    latestPurchaseRecordMap: Map<string, any>;
+    scarcityLockedMap: Record<string, any>;
+    leadsRaw: any[];
+    quotesRaw: any[];
+    lastBulletinDispatch: LastBulletinDispatchInfo | null;
+    validUnpriced: any[];
+    preCutPendingOrders: any[];
+    specialClientSet: Set<string>;
+    specialModelsCount: number;
+    costIncreases: CostTrendItem[];
+    costDecreases: CostTrendItem[];
+    costFreshnessBase: CostFreshnessBase;
+}
+
+interface CostAlertStatsSnapshot {
+    expiredCount: number;
+    dueSoonCount: number;
+    freshCount: number;
+    noRefCount: number;
+    totalCount: number;
+    slaExpiredCount: number;
+    criticalExpiredNames: string[];
+}
+
+interface KpisSnapshot {
+    totalSales: number;
+    b2bSales: number;
+    b2cSales: number;
+    billedSales: number;
+    unbilledSales: number;
+    unbilledDeliveredSales: number;
+    billedOrdersCount: number;
+    unbilledOrdersCount: number;
+    approvedCreditNotesAmount: number;
+    approvedCreditNotesCount: number;
+    prevTotalSales: number;
+    salesGrowthPct: number;
+    weightedMargin: number | null;
+    costCoveragePct: number;
+    totalVolumeKg: number;
+    nonWeightUnits: number;
+    prevTotalVolumeKg: number;
+    volumeGrowthPct: number;
+    activeClientsCount: number;
+    portfolioBuyersCount: number;
+    externalBuyersCount: number;
+    totalClientsCount: number;
+    totalOrdersCount: number;
+    activePortfolioPenetrationPct: number;
+}
+
+interface RangeBiSnapshot {
+    kpis: KpisSnapshot;
+    clientsData: ClientConsumptionItem[];
+    topProducts: ProductRotItem[];
+    lowMarginProducts: ProductRotItem[];
+    channelMixData: ChannelPerformanceItem[];
+    funnelData: FunnelMetrics;
+    alertsList: CommercialAlertItem[];
+    geoZones: GeoZoneItem[];
+    clientPins: ClientMapPin[];
+    costAlertStats: CostAlertStatsSnapshot;
+}
+
 export interface CommercialUnifiedDashboardProps {
     onNavigateToCostMatrix?: () => void;
     onNavigateToTab?: (tab: string, subtab?: string) => void;
@@ -590,6 +690,34 @@ export default function CommercialUnifiedDashboard({
 
     // Tactical Sentinels Hover State (Floating Popovers)
     const [hoveredSentinel, setHoveredSentinel] = useState<'bulletin' | 'unpriced' | 'precut' | null>(null);
+    const [hoveredBarTooltip, setHoveredBarTooltip] = useState<{
+        bar: 'sales' | 'profit';
+        activeChannelId: ChannelPerformanceItem['id'] | null;
+    } | null>(null);
+    const [hoveredChannelId, setHoveredChannelId] = useState<ChannelPerformanceItem['id'] | null>(null);
+
+    // Static + Range BI Cache & Concurrency Guards (Escenario 719)
+    const staticDataRef = useRef<StaticBiDataset | null>(null);
+    const rangeCacheRef = useRef<Map<string, RangeBiSnapshot>>(new Map());
+    const requestSeqRef = useRef(0);
+    const preCutRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const fetchLatestRef = useRef<(forceRefresh?: boolean) => Promise<void>>(async () => {});
+
+    useEffect(() => {
+        return () => {
+            if (preCutRefreshTimerRef.current) {
+                clearTimeout(preCutRefreshTimerRef.current);
+                preCutRefreshTimerRef.current = null;
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        if (loading) {
+            setHoveredBarTooltip(null);
+            setHoveredChannelId(null);
+        }
+    }, [loading]);
 
     // Weekly Market Bulletin HITL state
     const [isBulletinModalOpen, setIsBulletinModalOpen] = useState(false);
@@ -611,150 +739,353 @@ export default function CommercialUnifiedDashboard({
         };
     }, []);
 
-    const fetchAllData = useCallback(async () => {
+    const fetchAllData = useCallback(async (forceRefresh = false) => {
+        const reqId = ++requestSeqRef.current;
+        const todayBogota = getBogotaDateString();
+        const cacheKey = `${todayBogota}:${timeRange}`;
+
+        if (forceRefresh || (staticDataRef.current && staticDataRef.current.todayBogota !== todayBogota)) {
+            staticDataRef.current = null;
+            rangeCacheRef.current.clear();
+        }
+
+        const cachedStatic = staticDataRef.current;
+        const cachedSnapshot = rangeCacheRef.current.get(cacheKey);
+        if (!forceRefresh && cachedStatic && cachedSnapshot) {
+            setKpis(cachedSnapshot.kpis);
+            setClientsData(cachedSnapshot.clientsData);
+            setTopProducts(cachedSnapshot.topProducts);
+            setLowMarginProducts(cachedSnapshot.lowMarginProducts);
+            setChannelMixData(cachedSnapshot.channelMixData);
+            setFunnelData(cachedSnapshot.funnelData);
+            setAlertsList(cachedSnapshot.alertsList);
+            setGeoZones(cachedSnapshot.geoZones);
+            setClientPins(cachedSnapshot.clientPins);
+            setCostAlertStats(cachedSnapshot.costAlertStats);
+            setLoading(false);
+            setRefreshing(false);
+            return;
+        }
+
         setLoading(true);
         try {
             const { startDate, endDate, prevStartDate, prevEndDate, isAll, startIso } = getDateRanges(timeRange);
 
-            // 1. Fetch Profiles (con georreferenciación GPS real y estado activo, paginado >1000)
-            const { data: profilesData } = await fetchAllRows<any>((from, to) =>
-                supabase
-                    .from('profiles')
-                    .select('id, created_at, parent_id, is_active, logistics_data, role, company_name, contact_name, nit, phone, city, address, municipality, department, latitude, longitude')
-                    .order('id', { ascending: true })
-                    .range(from, to)
-            );
-
-            const profileMap = new Map<string, any>();
-            (profilesData || []).forEach(p => profileMap.set(p.id, p));
-
-            const CLIENT_ROLES = new Set(['b2b_client', 'b2c_client', 'client']);
-            const activeRegisteredClientIds = new Set<string>();
-            profileMap.forEach((p, id) => {
-                const r = String(p.role || '');
-                if (CLIENT_ROLES.has(r) && p.is_active !== false) {
-                    activeRegisteredClientIds.add(id);
-                }
-            });
-
-            // 2. Fetch Active Products Catalog, Matrix Costs, Purchases, Leads, Quotes, Bulletin Audit & Special Agreements
-            const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes, samRes, samClientsRes, preCutPendingRes] = await Promise.all([
-                fetchAllRows<any>((from, to) =>
+            let staticDataset = staticDataRef.current;
+            if (!staticDataset) {
+                // 1. Fetch Profiles (con georreferenciación GPS real y estado activo, paginado >1000)
+                const profilesRes = await fetchAllRows<any>((from, to) =>
                     supabase
-                        .from('products')
-                        .select('id, name, sku, accounting_id, category, unit_of_measure, weight_kg, is_active')
+                        .from('profiles')
+                        .select('id, created_at, parent_id, is_active, logistics_data, role, company_name, contact_name, nit, phone, city, address, municipality, department, latitude, longitude')
                         .order('id', { ascending: true })
                         .range(from, to)
-                ),
-                fetchAllRows<any>((from, to) =>
+                );
+                if (profilesRes.error) throw profilesRes.error;
+                if (reqId !== requestSeqRef.current) return;
+
+                const profileMap = new Map<string, any>();
+                (profilesRes.data || []).forEach(p => profileMap.set(p.id, p));
+
+                const CLIENT_ROLES = new Set(['b2b_client', 'b2c_client', 'client']);
+                const activeRegisteredClientIds = new Set<string>();
+                profileMap.forEach((p, id) => {
+                    const r = String(p.role || '');
+                    if (CLIENT_ROLES.has(r) && p.is_active !== false) {
+                        activeRegisteredClientIds.add(id);
+                    }
+                });
+
+                // 2. Fetch Static Catalog, Matrix Costs, Purchases, Leads, Quotes, Bulletin Audit & Special Agreements (12 queries)
+                const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes, samRes, samClientsRes, preCutPendingRes] = await Promise.all([
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('products')
+                            .select('id, name, sku, accounting_id, category, unit_of_measure, weight_kg, is_active')
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    ),
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('commercial_cost_matrix')
+                            .select('product_id, manual_cost, updated_at, is_active')
+                            .eq('is_active', true)
+                            .order('product_id', { ascending: true })
+                            .range(from, to)
+                    ),
                     supabase
-                        .from('commercial_cost_matrix')
-                        .select('product_id, manual_cost, updated_at, is_active')
-                        .eq('is_active', true)
-                        .order('product_id', { ascending: true })
-                        .range(from, to)
-                ),
-                supabase
-                    .from('app_settings')
-                    .select('key, value')
-                    .eq('key', 'scarcity_locked_skus')
-                    .maybeSingle(),
-                fetchAllRows<{ product_id: string; unit_price: number; created_at: string; payment_method: string; raw_data_source: string }>(
-                    (from, to) => supabase.from('purchases').select('product_id, unit_price, created_at, payment_method, raw_data_source').order('created_at', { ascending: false }).range(from, to)
-                ),
-                fetchAllRows<any>((from, to) =>
+                        .from('app_settings')
+                        .select('key, value')
+                        .eq('key', 'scarcity_locked_skus')
+                        .maybeSingle(),
+                    fetchAllRows<{ product_id: string; unit_price: number; created_at: string; payment_method: string; raw_data_source: string }>(
+                        (from, to) => supabase.from('purchases').select('product_id, unit_price, created_at, payment_method, raw_data_source').order('created_at', { ascending: false }).range(from, to)
+                    ),
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('leads')
+                            .select('id, status, created_at')
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    ),
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('quotes')
+                            .select('id, quote_number, client_id, lead_id, client_name, total_amount, subtotal_amount, status, valid_until, start_date, created_at')
+                            .order('created_at', { ascending: false })
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    ),
                     supabase
-                        .from('leads')
-                        .select('id, status, created_at')
-                        .order('id', { ascending: true })
-                        .range(from, to)
-                ),
-                fetchAllRows<any>((from, to) =>
+                        .from('app_settings')
+                        .select('key, value')
+                        .eq('key', 'last_weekly_bulletin_dispatch')
+                        .maybeSingle(),
                     supabase
-                        .from('quotes')
-                        .select('id, quote_number, client_id, lead_id, client_name, total_amount, subtotal_amount, status, valid_until, start_date, created_at')
+                        .from('orders')
+                        .select('id, sequence_id, created_at, delivery_date, subtotal, tax, total, admin_notes, logistics_data, order_items(id, product_id, quantity, unit_price, unit, selected_options, products(id, name, accounting_id, unit_of_measure, iva_rate)), profiles (company_name, contact_name)')
+                        .or('admin_notes.ilike.%DESPACHADO SIN PRECIO%,admin_notes.ilike.%SE DESPACHÓ SIN PRECIO%')
+                        .neq('status', 'cancelled')
                         .order('created_at', { ascending: false })
-                        .order('id', { ascending: true })
-                        .range(from, to)
-                ),
-                supabase
-                    .from('app_settings')
-                    .select('key, value')
-                    .eq('key', 'last_weekly_bulletin_dispatch')
-                    .maybeSingle(),
-                supabase
-                    .from('orders')
-                    .select('id, sequence_id, created_at, delivery_date, subtotal, tax, total, admin_notes, logistics_data, order_items(id, product_id, quantity, unit_price, unit, selected_options, products(id, name, accounting_id, unit_of_measure, iva_rate)), profiles (company_name, contact_name)')
-                    .or('admin_notes.ilike.%DESPACHADO SIN PRECIO%,admin_notes.ilike.%SE DESPACHÓ SIN PRECIO%')
-                    .neq('status', 'cancelled')
-                    .order('created_at', { ascending: false })
-                    .limit(50),
-                supabase
-                    .from('app_settings')
-                    .select('key, value')
-                    .like('key', 'agreement_clients:%'),
-                supabase
-                    .from('special_agreement_models')
-                    .select('id, master_quote_id'),
-                supabase
-                    .from('special_agreement_model_clients')
-                    .select('model_id, client_id'),
-                supabase
-                    .from('orders')
-                    .select('id, sequence_id, created_at, delivery_date, total, logistics_data, profiles (company_name, contact_name)')
-                    .filter('logistics_data->pre_cut_price_audit->>status', 'eq', 'pending_commercial')
-                    .neq('status', 'cancelled')
-                    .order('created_at', { ascending: false })
-                    .limit(50)
-            ]);
+                        .limit(50),
+                    supabase
+                        .from('app_settings')
+                        .select('key, value')
+                        .like('key', 'agreement_clients:%'),
+                    supabase
+                        .from('special_agreement_models')
+                        .select('id, master_quote_id'),
+                    supabase
+                        .from('special_agreement_model_clients')
+                        .select('model_id, client_id'),
+                    supabase
+                        .from('orders')
+                        .select('id, sequence_id, created_at, delivery_date, total, logistics_data, profiles (company_name, contact_name)')
+                        .filter('logistics_data->pre_cut_price_audit->>status', 'eq', 'pending_commercial')
+                        .neq('status', 'cancelled')
+                        .order('created_at', { ascending: false })
+                        .limit(50)
+                ]);
 
-            if (bulletinAuditRes?.data?.value) {
-                try {
-                    const parsed = typeof bulletinAuditRes.data.value === 'string'
-                        ? JSON.parse(bulletinAuditRes.data.value)
-                        : bulletinAuditRes.data.value;
-                    setLastBulletinDispatch(parsed);
-                } catch (e) {
-                    // Ignore parsing error
+                if (productsRes.error) throw productsRes.error;
+                if (matrixRes.error) throw matrixRes.error;
+                if (appSettingsRes.error) throw appSettingsRes.error;
+                if (purchasesRes.error) throw purchasesRes.error;
+                if (leadsRes.error) throw leadsRes.error;
+                if (quotesRes.error) throw quotesRes.error;
+                if (bulletinAuditRes.error) throw bulletinAuditRes.error;
+                if (unpricedOrdersRes.error) throw unpricedOrdersRes.error;
+                if (agreementSettingsRes.error) throw agreementSettingsRes.error;
+                if (samRes.error) throw samRes.error;
+                if (samClientsRes.error) throw samClientsRes.error;
+                if (preCutPendingRes.error) throw preCutPendingRes.error;
+                if (reqId !== requestSeqRef.current) return;
+
+                let parsedBulletin: LastBulletinDispatchInfo | null = null;
+                if (bulletinAuditRes?.data?.value) {
+                    try {
+                        parsedBulletin = typeof bulletinAuditRes.data.value === 'string'
+                            ? JSON.parse(bulletinAuditRes.data.value)
+                            : bulletinAuditRes.data.value;
+                    } catch (e) {
+                        // Ignore parsing error
+                    }
                 }
+
+                const leadsRaw = leadsRes.data || [];
+                const quotesRaw = quotesRes.data || [];
+
+                const productMap = new Map<string, any>();
+                (productsRes.data || []).forEach(p => productMap.set(p.id, p));
+                const activeProducts = (productsRes.data || []).filter((p: any) => p.is_active === true);
+
+                const matrixCostMap = new Map<string, number>();
+                const matrixRecordMap = new Map<string, any>();
+                (matrixRes.data || []).forEach(m => {
+                    matrixCostMap.set(m.product_id, Number(m.manual_cost || 0));
+                    matrixRecordMap.set(m.product_id, m);
+                });
+
+                const latestPurchaseMap = new Map<string, number>();
+                const latestPurchaseRecordMap = new Map<string, any>();
+                (purchasesRes.data || []).forEach(pc => {
+                    if (!latestPurchaseMap.has(pc.product_id)) {
+                        latestPurchaseMap.set(pc.product_id, Number(pc.unit_price || 0));
+                        latestPurchaseRecordMap.set(pc.product_id, pc);
+                    }
+                });
+
+                let currentScarcityMap: Record<string, any> = {};
+                if (appSettingsRes.data?.value) {
+                    try {
+                        currentScarcityMap = typeof appSettingsRes.data.value === 'string'
+                            ? JSON.parse(appSettingsRes.data.value)
+                            : appSettingsRes.data.value;
+                    } catch (e) {
+                        console.error('Error parsing scarcity_locked_skus:', e);
+                    }
+                }
+
+                const specialClientSet = new Set<string>();
+                const { linksByQuoteId } = buildUnifiedMasterClientLinks({
+                    models: samRes?.data || [],
+                    modelClients: samClientsRes?.data || [],
+                    appSettingsRows: agreementSettingsRes?.data || []
+                });
+                Object.values(linksByQuoteId).forEach((clientIds) => {
+                    clientIds.forEach((id) => specialClientSet.add(id));
+                });
+
+                const upsList: CostTrendItem[] = [];
+                const downsList: CostTrendItem[] = [];
+                matrixCostMap.forEach((matCost, pId) => {
+                    const lastPurch = latestPurchaseMap.get(pId);
+                    const prod = productMap.get(pId);
+                    if (matCost > 0 && lastPurch && lastPurch > 0 && prod && prod.is_active === true) {
+                        const variancePct = Math.round(((lastPurch - matCost) / matCost) * 1000) / 10;
+                        if (variancePct > 1) {
+                            upsList.push({
+                                id: pId,
+                                name: prod.name,
+                                sku: prod.sku,
+                                purchaseCost: lastPurch,
+                                matrixCost: matCost,
+                                variancePct,
+                                trend: 'up'
+                            });
+                        } else if (variancePct < -1) {
+                            downsList.push({
+                                id: pId,
+                                name: prod.name,
+                                sku: prod.sku,
+                                purchaseCost: lastPurch,
+                                matrixCost: matCost,
+                                variancePct,
+                                trend: 'down'
+                            });
+                        }
+                    }
+                });
+                upsList.sort((a, b) => b.variancePct - a.variancePct);
+                downsList.sort((a, b) => a.variancePct - b.variancePct);
+
+                let expiredCount = 0;
+                let dueSoonCount = 0;
+                let freshCount = 0;
+                let noRefCount = 0;
+                const expiredProductsBase: ExpiredProductBase[] = [];
+
+                activeProducts.forEach(prod => {
+                    const mat = matrixRecordMap.get(prod.id);
+                    const pur = latestPurchaseRecordMap.get(prod.id);
+                    let latestDate: string | Date | null = null;
+                    let currentCost = 0;
+                    let source: 'COMPRAS' | 'MANUAL' | 'SIN_SEÑAL' = 'SIN_SEÑAL';
+
+                    const mDate = mat?.updated_at ? new Date(mat.updated_at) : null;
+                    const pDate = pur?.created_at ? new Date(pur.created_at) : null;
+
+                    if (mDate && pDate) {
+                        if (mDate >= pDate) {
+                            latestDate = mat.updated_at;
+                            currentCost = Number(mat.manual_cost || 0);
+                            source = 'MANUAL';
+                        } else {
+                            latestDate = pur.created_at;
+                            currentCost = Number(pur.unit_price || 0);
+                            source = 'COMPRAS';
+                        }
+                    } else if (mDate) {
+                        latestDate = mat.updated_at;
+                        currentCost = Number(mat.manual_cost || 0);
+                        source = 'MANUAL';
+                    } else if (pDate) {
+                        latestDate = pur.created_at;
+                        currentCost = Number(pur.unit_price || 0);
+                        source = 'COMPRAS';
+                    } else if (mat?.manual_cost) {
+                        currentCost = Number(mat.manual_cost || 0);
+                    }
+
+                    const lifecycle = evaluateCostFreshness(latestDate, prod.category, currentCost, source);
+
+                    if (lifecycle.status === 'VIGENTE') {
+                        freshCount++;
+                    } else if (lifecycle.status === 'POR_VENCER') {
+                        dueSoonCount++;
+                    } else if (lifecycle.status === 'VENCIDO') {
+                        expiredCount++;
+                        expiredProductsBase.push({
+                            id: prod.id,
+                            name: prod.name,
+                            category: formatCategoryName(prod.category),
+                            unit: prod.unit_of_measure || 'Kg',
+                            daysOld: lifecycle.daysOld,
+                        });
+                    } else {
+                        noRefCount++;
+                    }
+                });
+
+                const validUnpriced = (unpricedOrdersRes?.data || [])
+                    .filter((uo: any) => isOrderUnpricedOffAgreement(uo));
+                const preCutOrders = (preCutPendingRes?.data || []) as any[];
+
+                staticDataset = {
+                    todayBogota,
+                    profileMap,
+                    activeRegisteredClientIds,
+                    productMap,
+                    activeProducts,
+                    matrixCostMap,
+                    matrixRecordMap,
+                    latestPurchaseMap,
+                    latestPurchaseRecordMap,
+                    scarcityLockedMap: currentScarcityMap,
+                    leadsRaw,
+                    quotesRaw,
+                    lastBulletinDispatch: parsedBulletin,
+                    validUnpriced,
+                    preCutPendingOrders: preCutOrders,
+                    specialClientSet,
+                    specialModelsCount: (samRes?.data || []).length,
+                    costIncreases: upsList.slice(0, 6),
+                    costDecreases: downsList.slice(0, 6),
+                    costFreshnessBase: {
+                        expiredCount: expiredCount + noRefCount,
+                        slaExpiredCount: expiredCount,
+                        dueSoonCount,
+                        freshCount,
+                        noRefCount,
+                        totalCount: activeProducts.length,
+                        expiredProductsBase,
+                    }
+                };
+                staticDataRef.current = staticDataset;
             }
 
-            const leadsRaw = leadsRes.data || [];
-            const quotesRaw = quotesRes.data || [];
+            if (reqId !== requestSeqRef.current) return;
+            setLastBulletinDispatch(staticDataset.lastBulletinDispatch);
+            setScarcityLockedMap(staticDataset.scarcityLockedMap);
+            setUnpricedOrders(staticDataset.validUnpriced);
+            setPreCutPendingOrders(staticDataset.preCutPendingOrders);
+            setCostIncreases(staticDataset.costIncreases);
+            setCostDecreases(staticDataset.costDecreases);
 
-            const productMap = new Map<string, any>();
-            (productsRes.data || []).forEach(p => productMap.set(p.id, p));
-            const activeProducts = (productsRes.data || []).filter((p: any) => p.is_active === true);
-
-            const matrixCostMap = new Map<string, number>();
-            const matrixRecordMap = new Map<string, any>();
-            (matrixRes.data || []).forEach(m => {
-                matrixCostMap.set(m.product_id, Number(m.manual_cost || 0));
-                matrixRecordMap.set(m.product_id, m);
-            });
-
-            // Latest purchase fallback map
-            const latestPurchaseMap = new Map<string, number>();
-            const latestPurchaseRecordMap = new Map<string, any>();
-            (purchasesRes.data || []).forEach(pc => {
-                if (!latestPurchaseMap.has(pc.product_id)) {
-                    latestPurchaseMap.set(pc.product_id, Number(pc.unit_price || 0));
-                    latestPurchaseRecordMap.set(pc.product_id, pc);
-                }
-            });
-
-            // Parse Scarcity map
-            let currentScarcityMap: Record<string, any> = {};
-            if (appSettingsRes.data?.value) {
-                try {
-                    currentScarcityMap = typeof appSettingsRes.data.value === 'string' 
-                        ? JSON.parse(appSettingsRes.data.value) 
-                        : appSettingsRes.data.value;
-                } catch (e) {
-                    console.error('Error parsing scarcity_locked_skus:', e);
-                }
-            }
-            setScarcityLockedMap(currentScarcityMap);
+            const {
+                profileMap,
+                activeRegisteredClientIds,
+                productMap,
+                matrixCostMap,
+                latestPurchaseMap,
+                leadsRaw,
+                quotesRaw,
+                validUnpriced,
+                preCutPendingOrders: preCutOrders,
+                specialClientSet,
+                specialModelsCount,
+                costFreshnessBase,
+            } = staticDataset;
 
             // 3. Fetch Orders in current period and previous period (paginado >1000 por delivery_date en America/Bogota)
             const [currentOrdersRes, prevOrdersRes] = await Promise.all([
@@ -781,62 +1112,74 @@ export default function CommercialUnifiedDashboard({
                             .range(from, to)
                     )
             ]);
+            if (currentOrdersRes.error) throw currentOrdersRes.error;
+            if (prevOrdersRes.error) throw prevOrdersRes.error;
+            if (reqId !== requestSeqRef.current) return;
+
             const currentOrders = currentOrdersRes.data || [];
             const prevOrders = prevOrdersRes.data || [];
 
-            // 4. Fetch Order Items & Approved Credit Notes (bloques de 25 con fetchAllRows, cero truncamiento 1000 filas)
+            // 4. Unified Atomic Query Pool (<= 6 concurrent HTTP requests, blocks of 25 with fetchAllRows)
             const currentOrderIds = currentOrders.map(o => o.id);
             const prevOrderIds = prevOrders.map(o => o.id);
 
+            type AtomicTask = { kind: 'currentItems' | 'currentReturns' | 'prevItems'; slice: string[] };
+            const atomicTasks: AtomicTask[] = [];
+            for (let i = 0; i < currentOrderIds.length; i += 25) {
+                const slice = currentOrderIds.slice(i, i + 25);
+                atomicTasks.push({ kind: 'currentItems', slice });
+                atomicTasks.push({ kind: 'currentReturns', slice });
+            }
+            for (let i = 0; i < prevOrderIds.length; i += 25) {
+                atomicTasks.push({ kind: 'prevItems', slice: prevOrderIds.slice(i, i + 25) });
+            }
+
+            const poolResults = await runWithConcurrency(atomicTasks, 6, async (task) => {
+                if (task.kind === 'currentReturns') {
+                    const res = await fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('billing_returns')
+                            .select('id, order_id, calculated_amount, status, source, reason, credit_note_number')
+                            .in('order_id', task.slice)
+                            .eq('status', 'approved')
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    );
+                    if (res.error) throw res.error;
+                    return { kind: task.kind, rows: res.data || [] };
+                }
+                const res = await fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('order_items')
+                        .select('id, order_id, product_id, quantity, unit_price, unit')
+                        .in('order_id', task.slice)
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                );
+                if (res.error) throw res.error;
+                return { kind: task.kind, rows: res.data || [] };
+            });
+
+            if (reqId !== requestSeqRef.current) return;
+
             const currentItems: any[] = [];
+            const prevItems: any[] = [];
             let approvedCreditNotesAmount = 0;
             let approvedCreditNotesCount = 0;
-            if (currentOrderIds.length > 0) {
-                for (let i = 0; i < currentOrderIds.length; i += 25) {
-                    const slice = currentOrderIds.slice(i, i + 25);
-                    const [itemsBatch, returnsBatch] = await Promise.all([
-                        fetchAllRows<any>((from, to) =>
-                            supabase
-                                .from('order_items')
-                                .select('id, order_id, product_id, quantity, unit_price, unit')
-                                .in('order_id', slice)
-                                .order('id', { ascending: true })
-                                .range(from, to)
-                        ),
-                        fetchAllRows<any>((from, to) =>
-                            supabase
-                                .from('billing_returns')
-                                .select('id, order_id, calculated_amount, status, source, reason, credit_note_number')
-                                .in('order_id', slice)
-                                .eq('status', 'approved')
-                                .order('id', { ascending: true })
-                                .range(from, to)
-                        )
-                    ]);
-                    if (itemsBatch.data) currentItems.push(...itemsBatch.data);
-                    for (const ret of returnsBatch.data || []) {
+
+            for (const part of poolResults) {
+                if (part.kind === 'currentItems') {
+                    currentItems.push(...part.rows);
+                } else if (part.kind === 'prevItems') {
+                    prevItems.push(...part.rows);
+                } else {
+                    for (const ret of part.rows) {
                         if (ret.status === 'approved' && isCreditNoteReturn(ret)) {
                             const amt = Number(ret.calculated_amount);
                             approvedCreditNotesAmount += Number.isFinite(amt) ? Math.max(0, amt) : 0;
                             approvedCreditNotesCount += 1;
                         }
                     }
-                }
-            }
-
-            const prevItems: any[] = [];
-            if (prevOrderIds.length > 0) {
-                for (let i = 0; i < prevOrderIds.length; i += 25) {
-                    const slice = prevOrderIds.slice(i, i + 25);
-                    const { data: batchItems } = await fetchAllRows<any>((from, to) =>
-                        supabase
-                            .from('order_items')
-                            .select('id, order_id, product_id, quantity, unit_price, unit')
-                            .in('order_id', slice)
-                            .order('id', { ascending: true })
-                            .range(from, to)
-                    );
-                    if (batchItems) prevItems.push(...batchItems);
                 }
             }
 
@@ -870,17 +1213,7 @@ export default function CommercialUnifiedDashboard({
             let unbilledOrdersCount = 0;
             const activeClientSet = new Set<string>();
 
-            // Special Agreements clients padrón (Escenario 627: C2 autoritativo + fallback app_settings)
-            const specialClientSet = new Set<string>();
-            const { linksByQuoteId } = buildUnifiedMasterClientLinks({
-                models: samRes?.data || [],
-                modelClients: samClientsRes?.data || [],
-                appSettingsRows: agreementSettingsRes?.data || []
-            });
-            Object.values(linksByQuoteId).forEach((clientIds) => {
-                clientIds.forEach((id) => specialClientSet.add(id));
-            });
-
+            // Special Agreements clients padrón (desde staticDataset)
             // Canal aggregation map (Mix de Venta vs Utilidad)
                 const channelAgg = {
                 special_chains: {
@@ -1081,7 +1414,6 @@ export default function CommercialUnifiedDashboard({
 
             // --- SALES FUNNEL REAL DEL CRM (4 NIVELES SIN MOCKS) ---
             const startMs = new Date(startIso).getTime();
-            const todayBogota = getBogotaDateString();
 
             const periodLeads = timeRange === 'all'
                 ? leadsRaw
@@ -1153,7 +1485,7 @@ export default function CommercialUnifiedDashboard({
                 ? Math.round((activeBuyersInActivePortfolio / totalActivePortfolioCount) * 100)
                 : 0;
 
-            setKpis({
+            const kpisPayload: KpisSnapshot = {
                 totalSales,
                 b2bSales,
                 b2cSales,
@@ -1178,18 +1510,23 @@ export default function CommercialUnifiedDashboard({
                 totalClientsCount: activeRegisteredClientIds.size,
                 totalOrdersCount: currentOrders.length,
                 activePortfolioPenetrationPct
-            });
+            };
+            setKpis(kpisPayload);
 
             // --- BUILD CLIENT CONSUMPTION LIST ---
             const activeProfileIds = Array.from(clientAggMap.keys());
             const sixtyDaysAgo = addBogotaDays(getBogotaDateString(), -60);
-            const { data: recentPqrsData } = activeProfileIds.length > 0
-                ? await supabase
+            let recentPqrsData: any[] = [];
+            if (activeProfileIds.length > 0) {
+                const pqrsRes = await supabase
                     .from('customer_service_pqrs')
                     .select('id, client_id, order_id, subject, created_at, status, primary_photo_url')
                     .in('client_id', activeProfileIds)
-                    .gte('created_at', sixtyDaysAgo)
-                : { data: [] };
+                    .gte('created_at', sixtyDaysAgo);
+                if (pqrsRes.error) throw pqrsRes.error;
+                if (reqId !== requestSeqRef.current) return;
+                recentPqrsData = pqrsRes.data || [];
+            }
 
             const allEvaluatedOrders = [...currentOrders, ...prevOrders];
             const profilesLookupObj = Object.fromEntries(profileMap.entries());
@@ -1281,9 +1618,10 @@ export default function CommercialUnifiedDashboard({
                 p.sharePct = Math.round((p.quantity / topQty) * 100);
             });
 
-            setTopProducts(rankedProducts.slice(0, 20));
+            const topProductsPayload = rankedProducts.slice(0, 20);
+            setTopProducts(topProductsPayload);
 
-                        // Top 20 Low Margin / Profit Products (Productos de Menor Utilidad / Margen Crítico)
+            // Top 20 Low Margin / Profit Products (Productos de Menor Utilidad / Margen Crítico)
             const lowMarginList = [...rankedProducts]
                 .filter(p => p.quantity > 0)
                 .sort((a, b) => {
@@ -1292,45 +1630,10 @@ export default function CommercialUnifiedDashboard({
                     }
                     return (a.profit ?? 0) - (b.profit ?? 0);
                 });
-            setLowMarginProducts(lowMarginList.slice(0, 20));
+            const lowMarginPayload = lowMarginList.slice(0, 20);
+            setLowMarginProducts(lowMarginPayload);
 
-            // --- COST TRENDS (ALZAS / BAJAS VS MATRIZ) ---
-            const upsList: CostTrendItem[] = [];
-            const downsList: CostTrendItem[] = [];
-            matrixCostMap.forEach((matCost, pId) => {
-                const lastPurch = latestPurchaseMap.get(pId);
-                const prod = productMap.get(pId);
-                if (matCost > 0 && lastPurch && lastPurch > 0 && prod && prod.is_active === true) {
-                    const variancePct = Math.round(((lastPurch - matCost) / matCost) * 1000) / 10;
-                    if (variancePct > 1) {
-                        upsList.push({
-                            id: pId,
-                            name: prod.name,
-                            sku: prod.sku,
-                            purchaseCost: lastPurch,
-                            matrixCost: matCost,
-                            variancePct,
-                            trend: 'up'
-                        });
-                    } else if (variancePct < -1) {
-                        downsList.push({
-                            id: pId,
-                            name: prod.name,
-                            sku: prod.sku,
-                            purchaseCost: lastPurch,
-                            matrixCost: matCost,
-                            variancePct,
-                            trend: 'down'
-                        });
-                    }
-                }
-            });
-            upsList.sort((a, b) => b.variancePct - a.variancePct);
-            downsList.sort((a, b) => a.variancePct - b.variancePct);
-            setCostIncreases(upsList.slice(0, 6));
-            setCostDecreases(downsList.slice(0, 6));
-
-            setFunnelData({
+            const funnelPayload: FunnelMetrics = {
                 leadsCount: periodLeads.length,
                 leadsNewCount,
                 leadsContactedCount,
@@ -1346,7 +1649,7 @@ export default function CommercialUnifiedDashboard({
                 periodAgreementsCount,
                 activeAgreementsCount,
                 expiredAgreementsCount,
-                specialModelsCount: (samRes?.data || []).length,
+                specialModelsCount,
                 activeBuyersCount,
                 b2bBuyersCount,
                 b2cBuyersCount,
@@ -1359,84 +1662,39 @@ export default function CommercialUnifiedDashboard({
                 leadToQuotePct,
                 quoteToAgreementPct,
                 activePortfolioPenetrationPct
-            });
+            };
+            setFunnelData(funnelPayload);
 
-            // --- COST MATRIX FRESHNESS & URGENT QUOTATION EVALUATION ---
-            let expiredCount = 0;
-            let dueSoonCount = 0;
-            let freshCount = 0;
-            let noRefCount = 0;
-            const criticalExpiredItems: Array<{ id: string; name: string; category: string; unit: string; daysOld: number; quantity: number }> = [];
-
-            activeProducts.forEach(prod => {
-                const mat = matrixRecordMap.get(prod.id);
-                const pur = latestPurchaseRecordMap.get(prod.id);
-                let latestDate: string | Date | null = null;
-                let currentCost = 0;
-                let source: 'COMPRAS' | 'MANUAL' | 'SIN_SEÑAL' = 'SIN_SEÑAL';
-
-                const mDate = mat?.updated_at ? new Date(mat.updated_at) : null;
-                const pDate = pur?.created_at ? new Date(pur.created_at) : null;
-
-                if (mDate && pDate) {
-                    if (mDate >= pDate) {
-                        latestDate = mat.updated_at;
-                        currentCost = Number(mat.manual_cost || 0);
-                        source = 'MANUAL';
-                    } else {
-                        latestDate = pur.created_at;
-                        currentCost = Number(pur.unit_price || 0);
-                        source = 'COMPRAS';
-                    }
-                } else if (mDate) {
-                    latestDate = mat.updated_at;
-                    currentCost = Number(mat.manual_cost || 0);
-                    source = 'MANUAL';
-                } else if (pDate) {
-                    latestDate = pur.created_at;
-                    currentCost = Number(pur.unit_price || 0);
-                    source = 'COMPRAS';
-                } else if (mat?.manual_cost) {
-                    currentCost = Number(mat.manual_cost || 0);
-                }
-
-                const lifecycle = evaluateCostFreshness(latestDate, prod.category, currentCost, source);
-
-                if (lifecycle.status === 'VIGENTE') {
-                    freshCount++;
-                } else if (lifecycle.status === 'POR_VENCER') {
-                    dueSoonCount++;
-                } else if (lifecycle.status === 'VENCIDO') {
-                    expiredCount++;
-                    const soldQty = productAgg.get(prod.id)?.quantity || 0;
-                    criticalExpiredItems.push({
-                        id: prod.id,
-                        name: prod.name,
-                        category: formatCategoryName(prod.category),
-                        unit: prod.unit_of_measure || 'Kg',
-                        daysOld: lifecycle.daysOld,
-                        quantity: soldQty
-                    });
-                } else {
-                    noRefCount++;
-                }
-            });
-
-            // Ordenar los vencidos: primero los que tienen mayor volumen vendido en el periodo
-            criticalExpiredItems.sort((a, b) => b.quantity - a.quantity);
-            const criticalNames = criticalExpiredItems.map(it => it.name);
-
-            const totalRequiringRecotization = expiredCount + noRefCount;
-
-            setCostAlertStats({
+            // --- COST MATRIX FRESHNESS RANKING POR RANGO (cruce de expiredProductsBase con productAgg del periodo) ---
+            const {
                 expiredCount: totalRequiringRecotization,
                 slaExpiredCount: expiredCount,
                 dueSoonCount,
                 freshCount,
                 noRefCount,
-                totalCount: activeProducts.length,
+                totalCount,
+                expiredProductsBase,
+            } = costFreshnessBase;
+
+            const criticalExpiredItems = expiredProductsBase.map(it => ({
+                ...it,
+                quantity: productAgg.get(it.id)?.quantity || 0,
+            }));
+
+            // Ordenar los vencidos: primero los que tienen mayor volumen vendido en el periodo
+            criticalExpiredItems.sort((a, b) => b.quantity - a.quantity);
+            const criticalNames = criticalExpiredItems.map(it => it.name);
+
+            const costAlertStatsPayload: CostAlertStatsSnapshot = {
+                expiredCount: totalRequiringRecotization,
+                slaExpiredCount: expiredCount,
+                dueSoonCount,
+                freshCount,
+                noRefCount,
+                totalCount,
                 criticalExpiredNames: criticalNames
-            });
+            };
+            setCostAlertStats(costAlertStatsPayload);
 
             // --- COMMERCIAL ALERTS & EXPIRATIONS (CENTRO DE ALERTAS ACTIVAS) ---
             const generatedAlerts: CommercialAlertItem[] = [];
@@ -1534,9 +1792,6 @@ export default function CommercialUnifiedDashboard({
             });
 
             // Alertas Críticas de Pedidos / Remisiones Despachados Sin Precio ($0 COP) - Escenario 121 / 221 / 464 SDD
-            const validUnpriced = (unpricedOrdersRes?.data || [])
-                .filter((uo: any) => isOrderUnpricedOffAgreement(uo));
-            setUnpricedOrders(validUnpriced);
             validUnpriced.forEach((uo: any) => {
                 const prof = Array.isArray(uo.profiles) ? uo.profiles[0] : uo.profiles;
                 const clientName = prof?.company_name || prof?.contact_name || 'Cliente';
@@ -1557,8 +1812,6 @@ export default function CommercialUnifiedDashboard({
             });
 
             // Alertas Críticas F10: Discrepancias Pre-Corte enviadas por Facturación
-            const preCutOrders = (preCutPendingRes?.data || []) as any[];
-            setPreCutPendingOrders(preCutOrders);
             preCutOrders.forEach((po: any) => {
                 const prof = Array.isArray(po.profiles) ? po.profiles[0] : po.profiles;
                 const clientName = prof?.company_name || prof?.contact_name || 'Cliente B2B';
@@ -1706,24 +1959,45 @@ export default function CommercialUnifiedDashboard({
                 calculatedZones.sort((a, b) => b.orderCount !== a.orderCount ? b.orderCount - a.orderCount : b.salesAmount - a.salesAmount);
             }
 
+            const pinsPayload = Array.from(clientPinMap.values());
             setGeoZones(calculatedZones);
-            setClientPins(Array.from(clientPinMap.values()));
+            setClientPins(pinsPayload);
+
+            if (reqId !== requestSeqRef.current) return;
+            rangeCacheRef.current.set(cacheKey, {
+                kpis: kpisPayload,
+                clientsData: clientList,
+                topProducts: topProductsPayload,
+                lowMarginProducts: lowMarginPayload,
+                channelMixData: computedChannels,
+                funnelData: funnelPayload,
+                alertsList: generatedAlerts,
+                geoZones: calculatedZones,
+                clientPins: pinsPayload,
+                costAlertStats: costAlertStatsPayload,
+            });
 
         } catch (err) {
             console.error('Error in CommercialUnifiedDashboard fetchAllData:', err);
         } finally {
-            setLoading(false);
-            setRefreshing(false);
+            if (reqId === requestSeqRef.current) {
+                setLoading(false);
+                setRefreshing(false);
+            }
         }
     }, [timeRange, getDateRanges]);
 
     useEffect(() => {
-        fetchAllData();
+        fetchLatestRef.current = fetchAllData;
+    }, [fetchAllData]);
+
+    useEffect(() => {
+        fetchAllData(false);
     }, [fetchAllData]);
 
     const handleRefresh = () => {
         setRefreshing(true);
-        fetchAllData();
+        fetchAllData(true);
     };
 
     // Filter & Sort Clients
@@ -2159,29 +2433,38 @@ export default function CommercialUnifiedDashboard({
                                 <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                                     Ventas del Periodo
                                 </span>
-                                <span title={`${kpis.salesGrowthPct}% vs periodo anterior`} style={{ fontWeight: '800', color: kpis.salesGrowthPct >= 0 ? '#15803D' : '#DC2626', backgroundColor: kpis.salesGrowthPct >= 0 ? '#DCFCE7' : '#FEE2E2', padding: '1px 6px', borderRadius: '8px', fontSize: '0.67rem', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
-                                    {kpis.salesGrowthPct >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
-                                    {formatGrowthPct(kpis.salesGrowthPct)}
-                                </span>
+                                {!loading && (
+                                    <span title={`${kpis.salesGrowthPct}% vs periodo anterior`} style={{ fontWeight: '800', color: kpis.salesGrowthPct >= 0 ? '#15803D' : '#DC2626', backgroundColor: kpis.salesGrowthPct >= 0 ? '#DCFCE7' : '#FEE2E2', padding: '1px 6px', borderRadius: '8px', fontSize: '0.67rem', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
+                                        {kpis.salesGrowthPct >= 0 ? <ArrowUpRight size={11} /> : <ArrowDownRight size={11} />}
+                                        {formatGrowthPct(kpis.salesGrowthPct)}
+                                    </span>
+                                )}
                             </div>
-                            <div
-                                title={`${formatMoney(kpis.totalSales)} COP exactos`}
-                                style={{
-                                    display: 'flex',
-                                    alignItems: 'baseline',
-                                    gap: '6px',
-                                    margin: '0.35rem 0 0 0',
-                                    whiteSpace: 'nowrap',
-                                    lineHeight: 1.2
-                                }}
-                            >
-                                <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em' }}>
-                                    {loading ? '...' : formatHeroSales(kpis.totalSales).val}
-                                </span>
-                                <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#64748B' }}>
-                                    {formatHeroSales(kpis.totalSales).unit}
-                                </span>
-                            </div>
+                            {loading ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '0.5rem' }}>
+                                    <div className="shimmer" style={{ width: '140px', height: '28px', borderRadius: '6px', backgroundColor: '#E2E8F0' }} />
+                                    <AntigravityDotsSpinner size="xs" color="emerald" label="Cargando ventas" />
+                                </div>
+                            ) : (
+                                <div
+                                    title={`${formatMoney(kpis.totalSales)} COP exactos`}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'baseline',
+                                        gap: '6px',
+                                        margin: '0.35rem 0 0 0',
+                                        whiteSpace: 'nowrap',
+                                        lineHeight: 1.2
+                                    }}
+                                >
+                                    <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em' }}>
+                                        {formatHeroSales(kpis.totalSales).val}
+                                    </span>
+                                    <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#64748B' }}>
+                                        {formatHeroSales(kpis.totalSales).unit}
+                                    </span>
+                                </div>
+                            )}
                         </div>
                         <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#ECFDF5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                             <DollarSign size={20} color="#059669" />
@@ -2189,40 +2472,47 @@ export default function CommercialUnifiedDashboard({
                     </div>
                     
                     {/* FOOTER DUAL: FACTURADO VS SIN FACTURAR & CANALES B2B / HOGAR */}
-                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
-                            <span title={`Facturado con corte contable o factura: ${formatMoney(kpis.billedSales)}`} style={{ color: '#059669', fontWeight: '700', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                <CheckCircle2 size={12} /> Facturado: <strong>{formatCompactMoney(kpis.billedSales)}</strong>
-                            </span>
-                            <Link 
-                                href="/admin/commercial/billing" 
-                                style={{ color: '#D97706', fontWeight: '800', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'none', backgroundColor: '#FEF3C7', padding: '1px 6px', borderRadius: '4px' }}
-                                title="Ver pedidos pendientes de corte contable en Facturación B2B"
-                            >
-                                <Clock size={11} /> Sin Facturar: <strong>{formatCompactMoney(kpis.unbilledSales)}</strong>
-                            </Link>
+                    {loading ? (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div className="shimmer" style={{ width: '100%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                            <div className="shimmer" style={{ width: '75%', height: '12px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
                         </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: THEME.colors.textSecondary, gap: '6px', flexWrap: 'wrap' }}>
-                            <span title={`Institucional: ${formatMoney(kpis.b2bSales)} • Hogar: ${formatMoney(kpis.b2cSales)}${timeRange !== 'all' ? ' • Según fecha de entrega ≤ hoy (Bogotá)' : ''}`}>
-                                B2B: <strong>{formatCompactMoney(kpis.b2bSales)}</strong> &bull; Hogar: <strong>{formatCompactMoney(kpis.b2cSales)}</strong>
-                            </span>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                                {kpis.approvedCreditNotesAmount > 0 && (
-                                    <span
-                                        style={{ color: '#DC2626', fontWeight: '800' }}
-                                        title={`${kpis.approvedCreditNotesCount} NC aprobadas asociadas a pedidos del periodo (${formatMoney(kpis.approvedCreditNotesAmount)})`}
-                                    >
-                                        NC Aprobadas: <strong>-{formatCompactMoney(kpis.approvedCreditNotesAmount)}</strong>
-                                    </span>
-                                )}
-                                {kpis.unbilledDeliveredSales > 0 && (
-                                    <span style={{ color: '#B45309', fontWeight: '700' }} title="Entregado físicamente al cliente, pendiente de corte contable">
-                                        Entregado: <strong>{formatCompactMoney(kpis.unbilledDeliveredSales)}</strong>
-                                    </span>
-                                )}
+                    ) : (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
+                                <span title={`Facturado con corte contable o factura: ${formatMoney(kpis.billedSales)}`} style={{ color: '#059669', fontWeight: '700', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <CheckCircle2 size={12} /> Facturado: <strong>{formatCompactMoney(kpis.billedSales)}</strong>
+                                </span>
+                                <Link 
+                                    href="/admin/commercial/billing" 
+                                    style={{ color: '#D97706', fontWeight: '800', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'none', backgroundColor: '#FEF3C7', padding: '1px 6px', borderRadius: '4px' }}
+                                    title="Ver pedidos pendientes de corte contable en Facturación B2B"
+                                >
+                                    <Clock size={11} /> Sin Facturar: <strong>{formatCompactMoney(kpis.unbilledSales)}</strong>
+                                </Link>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: THEME.colors.textSecondary, gap: '6px', flexWrap: 'wrap' }}>
+                                <span title={`Institucional: ${formatMoney(kpis.b2bSales)} • Hogar: ${formatMoney(kpis.b2cSales)}${timeRange !== 'all' ? ' • Según fecha de entrega ≤ hoy (Bogotá)' : ''}`}>
+                                    B2B: <strong>{formatCompactMoney(kpis.b2bSales)}</strong> &bull; Hogar: <strong>{formatCompactMoney(kpis.b2cSales)}</strong>
+                                </span>
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                    {kpis.approvedCreditNotesAmount > 0 && (
+                                        <span
+                                            style={{ color: '#DC2626', fontWeight: '800' }}
+                                            title={`${kpis.approvedCreditNotesCount} NC aprobadas asociadas a pedidos del periodo (${formatMoney(kpis.approvedCreditNotesAmount)})`}
+                                        >
+                                            NC Aprobadas: <strong>-{formatCompactMoney(kpis.approvedCreditNotesAmount)}</strong>
+                                        </span>
+                                    )}
+                                    {kpis.unbilledDeliveredSales > 0 && (
+                                        <span style={{ color: '#B45309', fontWeight: '700' }} title="Entregado físicamente al cliente, pendiente de corte contable">
+                                            Entregado: <strong>{formatCompactMoney(kpis.unbilledDeliveredSales)}</strong>
+                                        </span>
+                                    )}
+                                </div>
                             </div>
                         </div>
-                    </div>
+                    )}
                 </div>
                 {/* CARD 2: MARGEN BRUTO ESTIMADO */}
                 <div style={{ backgroundColor: 'white', padding: '1.15rem 1.25rem', minHeight: '148px', borderRadius: THEME.radius.lg, border: `1px solid ${THEME.colors.border}`, boxShadow: THEME.shadow.sm, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
@@ -2231,26 +2521,40 @@ export default function CommercialUnifiedDashboard({
                             <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                                 Margen Bruto Estimado
                             </span>
-                            <div style={{ fontSize: '1.75rem', fontWeight: '900', color: kpis.weightedMargin === null ? '#64748B' : kpis.weightedMargin >= 20 ? THEME.colors.primary : '#D97706', margin: '0.35rem 0 0 0', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                                {loading ? '...' : kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—'}
-                            </div>
+                            {loading ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '0.5rem' }}>
+                                    <div className="shimmer" style={{ width: '96px', height: '28px', borderRadius: '6px', backgroundColor: '#E2E8F0' }} />
+                                    <AntigravityDotsSpinner size="xs" color="primary" label="Cargando margen" />
+                                </div>
+                            ) : (
+                                <div style={{ fontSize: '1.75rem', fontWeight: '900', color: kpis.weightedMargin === null ? '#64748B' : kpis.weightedMargin >= 20 ? THEME.colors.primary : '#D97706', margin: '0.35rem 0 0 0', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
+                                    {kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—'}
+                                </div>
+                            )}
                         </div>
                         <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#F0FDF4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                             <TrendingUp size={20} color={THEME.colors.primary} />
                         </div>
                     </div>
                     
-                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
-                        <span
-                            style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}
-                            title="Calculado usando el costo vigente en matriz comercial o última compra registrada sobre los ítems con costo > 0"
-                        >
-                            Costo vigente &bull; {kpis.costCoveragePct}% costeado
-                        </span>
-                        <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', fontWeight: '800', padding: '2px 8px', borderRadius: '12px', fontSize: '0.7rem' }}>
-                            Meta: &gt;20%
-                        </span>
-                    </div>
+                    {loading ? (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <div className="shimmer" style={{ width: '58%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                            <div className="shimmer" style={{ width: '24%', height: '18px', borderRadius: '12px', backgroundColor: '#E2E8F0' }} />
+                        </div>
+                    ) : (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
+                            <span
+                                style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}
+                                title="Calculado usando el costo vigente en matriz comercial o última compra registrada sobre los ítems con costo > 0"
+                            >
+                                Costo vigente &bull; {kpis.costCoveragePct}% costeado
+                            </span>
+                            <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', fontWeight: '800', padding: '2px 8px', borderRadius: '12px', fontSize: '0.7rem' }}>
+                                Meta: &gt;20%
+                            </span>
+                        </div>
+                    )}
                 </div>
 
                 {/* CARD 3: VOLUMEN FÍSICO ENTREGADO */}
@@ -2260,46 +2564,58 @@ export default function CommercialUnifiedDashboard({
                             <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                                 Volumen Movilizado
                             </span>
-                            <div
-                                title={`${formatNumber(kpis.totalVolumeKg, 1)} Kg reales${kpis.nonWeightUnits > 0 ? ` (+ ${formatNumber(kpis.nonWeightUnits, 0)} unidades sin peso definido)` : ''}`}
-                                style={{
-                                    display: 'flex',
-                                    alignItems: 'baseline',
-                                    gap: '6px',
-                                    margin: '0.35rem 0 0 0',
-                                    whiteSpace: 'nowrap',
-                                    lineHeight: 1.2
-                                }}
-                            >
-                                <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em' }}>
-                                    {loading
-                                        ? '...'
-                                        : kpis.totalVolumeKg === 0 && kpis.nonWeightUnits > 0
+                            {loading ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '0.5rem' }}>
+                                    <div className="shimmer" style={{ width: '110px', height: '28px', borderRadius: '6px', backgroundColor: '#E2E8F0' }} />
+                                    <AntigravityDotsSpinner size="xs" color="primary" label="Cargando volumen" />
+                                </div>
+                            ) : (
+                                <div
+                                    title={`${formatNumber(kpis.totalVolumeKg, 1)} Kg reales${kpis.nonWeightUnits > 0 ? ` (+ ${formatNumber(kpis.nonWeightUnits, 0)} unidades sin peso definido)` : ''}`}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'baseline',
+                                        gap: '6px',
+                                        margin: '0.35rem 0 0 0',
+                                        whiteSpace: 'nowrap',
+                                        lineHeight: 1.2
+                                    }}
+                                >
+                                    <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em' }}>
+                                        {kpis.totalVolumeKg === 0 && kpis.nonWeightUnits > 0
                                             ? formatNumber(kpis.nonWeightUnits, 0)
                                             : formatHeroVolume(kpis.totalVolumeKg).val}
-                                </span>
-                                <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#64748B' }}>
-                                    {kpis.totalVolumeKg === 0 && kpis.nonWeightUnits > 0
-                                        ? 'unds'
-                                        : formatHeroVolume(kpis.totalVolumeKg).unit}
-                                </span>
-                            </div>
+                                    </span>
+                                    <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#64748B' }}>
+                                        {kpis.totalVolumeKg === 0 && kpis.nonWeightUnits > 0
+                                            ? 'unds'
+                                            : formatHeroVolume(kpis.totalVolumeKg).unit}
+                                    </span>
+                                </div>
+                            )}
                         </div>
                         <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#EFF6FF', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                             <Package size={20} color="#2563EB" />
                         </div>
                     </div>
                     
-                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', gap: '6px' }}>
-                        <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                            {kpis.totalOrdersCount} pedidos activos
-                            {kpis.totalVolumeKg > 0 && kpis.nonWeightUnits > 0 ? ` · +${formatNumber(kpis.nonWeightUnits, 0)} unds` : ''}
-                        </span>
-                        <span title={`${kpis.volumeGrowthPct}% vs periodo anterior`} style={{ fontWeight: '800', color: kpis.volumeGrowthPct >= 0 ? '#10B981' : '#EF4444', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
-                            {kpis.volumeGrowthPct >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
-                            {formatGrowthPct(kpis.volumeGrowthPct)}
-                        </span>
-                    </div>
+                    {loading ? (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <div className="shimmer" style={{ width: '55%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                            <div className="shimmer" style={{ width: '20%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                        </div>
+                    ) : (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', gap: '6px' }}>
+                            <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
+                                {kpis.totalOrdersCount} pedidos activos
+                                {kpis.totalVolumeKg > 0 && kpis.nonWeightUnits > 0 ? ` · +${formatNumber(kpis.nonWeightUnits, 0)} unds` : ''}
+                            </span>
+                            <span title={`${kpis.volumeGrowthPct}% vs periodo anterior`} style={{ fontWeight: '800', color: kpis.volumeGrowthPct >= 0 ? '#10B981' : '#EF4444', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
+                                {kpis.volumeGrowthPct >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
+                                {formatGrowthPct(kpis.volumeGrowthPct)}
+                            </span>
+                        </div>
+                    )}
                 </div>
 
                 {/* CARD 4: COMPRADORES DEL PERIODO VS CARTERA HABILITADA */}
@@ -2309,33 +2625,47 @@ export default function CommercialUnifiedDashboard({
                             <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                                 Compradores del Periodo
                             </span>
-                            <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', margin: '0.35rem 0 0 0', flexWrap: 'nowrap' }}>
-                                <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                                    {loading ? '...' : kpis.portfolioBuyersCount}
-                                </span>
-                                <span style={{ fontSize: '0.85rem', fontWeight: '800', color: '#64748B', whiteSpace: 'nowrap' }}>
-                                    en cartera
-                                </span>
-                            </div>
+                            {loading ? (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '0.5rem' }}>
+                                    <div className="shimmer" style={{ width: '115px', height: '28px', borderRadius: '6px', backgroundColor: '#E2E8F0' }} />
+                                    <AntigravityDotsSpinner size="xs" color="primary" label="Cargando compradores" />
+                                </div>
+                            ) : (
+                                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', margin: '0.35rem 0 0 0', flexWrap: 'nowrap' }}>
+                                    <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em', lineHeight: 1.2 }}>
+                                        {kpis.portfolioBuyersCount}
+                                    </span>
+                                    <span style={{ fontSize: '0.85rem', fontWeight: '800', color: '#64748B', whiteSpace: 'nowrap' }}>
+                                        en cartera
+                                    </span>
+                                </div>
+                            )}
                         </div>
                         <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#F5F3FF', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                             <Users size={20} color="#7C3AED" />
                         </div>
                     </div>
                     
-                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', gap: '6px' }}>
-                        <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                            De {kpis.totalClientsCount} habilitados
-                            {kpis.externalBuyersCount > 0 ? (
-                                <span title="Compradores fuera de cartera activa (perfiles inactivos o internos)">
-                                    {` · +${kpis.externalBuyersCount} otros`}
-                                </span>
-                            ) : null}
-                        </span>
-                        <span style={{ color: '#7C3AED', fontWeight: '800' }}>
-                            {kpis.activePortfolioPenetrationPct}% Penetración
-                        </span>
-                    </div>
+                    {loading ? (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <div className="shimmer" style={{ width: '58%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                            <div className="shimmer" style={{ width: '26%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                        </div>
+                    ) : (
+                        <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', gap: '6px' }}>
+                            <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
+                                De {kpis.totalClientsCount} habilitados
+                                {kpis.externalBuyersCount > 0 ? (
+                                    <span title="Compradores fuera de cartera activa (perfiles inactivos o internos)">
+                                        {` · +${kpis.externalBuyersCount} otros`}
+                                    </span>
+                                ) : null}
+                            </span>
+                            <span style={{ color: '#7C3AED', fontWeight: '800' }}>
+                                {kpis.activePortfolioPenetrationPct}% Penetración
+                            </span>
+                        </div>
+                    )}
                 </div>
 
             </div>
@@ -2367,7 +2697,7 @@ export default function CommercialUnifiedDashboard({
                             <Layers size={13} /> 3 Canales Analizados
                         </span>
                         <span style={{ fontSize: '0.72rem', fontWeight: '800', backgroundColor: '#ECFDF5', color: '#059669', padding: '4px 10px', borderRadius: '12px', border: '1px solid #A7F3D0', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <TrendingUp size={13} /> Margen Promedio: {kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—'}
+                            <TrendingUp size={13} /> Margen Promedio: {loading ? '...' : (kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—')}
                         </span>
                     </div>
                 </div>
@@ -2384,165 +2714,360 @@ export default function CommercialUnifiedDashboard({
                 }}>
                     {/* Barra 1: Mix de Ventas */}
                     <div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '0.78rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '0.78rem', gap: '8px', flexWrap: 'wrap' }}>
                             <span style={{ fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <BarChart2 size={15} color={THEME.colors.primary} /> Mix de Venta Bruta Total: <strong>{formatMoney(kpis.totalSales)}</strong>
+                                <BarChart2 size={15} color={THEME.colors.primary} /> Mix de Venta Bruta Total:{' '}
+                                {loading ? (
+                                    <span className="shimmer" style={{ display: 'inline-block', width: '110px', height: '16px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                                ) : (
+                                    <strong>{formatMoney(kpis.totalSales)}</strong>
+                                )}
                             </span>
                             <span style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
                                 Facturado + Pendiente de corte
                             </span>
                         </div>
-                        <div style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
-                            {channelMixData.map(c => (
-                                c.salesSharePct > 0 ? (
+                        {loading ? (
+                            <div className="shimmer" style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px' }} />
+                        ) : (
+                            <div
+                                tabIndex={0}
+                                onMouseEnter={() => setHoveredBarTooltip(prev => ({ bar: 'sales', activeChannelId: prev?.bar === 'sales' ? prev.activeChannelId : null }))}
+                                onMouseLeave={() => setHoveredBarTooltip(null)}
+                                onFocus={() => setHoveredBarTooltip({ bar: 'sales', activeChannelId: null })}
+                                onBlur={() => setHoveredBarTooltip(null)}
+                                style={{ position: 'relative', outline: 'none' }}
+                            >
+                                <div style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex', cursor: 'pointer' }}>
+                                    {channelMixData.map(c => {
+                                        if (c.salesSharePct <= 0) return null;
+                                        const highlightedId = hoveredChannelId || (hoveredBarTooltip?.bar === 'sales' ? hoveredBarTooltip.activeChannelId : null);
+                                        const isDimmed = highlightedId !== null && highlightedId !== c.id;
+                                        return (
+                                            <div
+                                                key={c.id + '_sales_bar'}
+                                                onMouseEnter={() => setHoveredBarTooltip({ bar: 'sales', activeChannelId: c.id })}
+                                                style={{
+                                                    width: `${c.salesSharePct}%`,
+                                                    backgroundColor: c.color,
+                                                    height: '100%',
+                                                    opacity: isDimmed ? 0.35 : 1,
+                                                    transition: 'width 0.3s ease, opacity 0.15s ease'
+                                                }}
+                                            />
+                                        );
+                                    })}
+                                </div>
+
+                                {hoveredBarTooltip?.bar === 'sales' && (
                                     <div
-                                        key={c.id + '_sales_bar'}
-                                        title={`${c.name}: ${c.salesSharePct}% (${formatMoney(c.totalSales)})`}
+                                        role="tooltip"
                                         style={{
-                                            width: `${c.salesSharePct}%`,
-                                            backgroundColor: c.color,
-                                            height: '100%',
-                                            transition: 'width 0.3s ease'
+                                            position: 'absolute',
+                                            bottom: 'calc(100% + 8px)',
+                                            right: 0,
+                                            zIndex: 40,
+                                            pointerEvents: 'none',
+                                            backgroundColor: '#0F172A',
+                                            color: '#FFFFFF',
+                                            borderRadius: '10px',
+                                            padding: '0.75rem 0.9rem',
+                                            width: '360px',
+                                            maxWidth: '100%',
+                                            boxSizing: 'border-box',
+                                            boxShadow: '0 14px 30px rgba(15, 23, 42, 0.35)',
+                                            border: '1px solid #334155',
                                         }}
-                                    />
-                                ) : null
-                            ))}
-                        </div>
+                                    >
+                                        <div style={{ fontSize: '0.68rem', fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '6px' }}>
+                                            Distribución Venta Bruta Total
+                                        </div>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                            {channelMixData.map(ch => {
+                                                const isRowActive = hoveredBarTooltip.activeChannelId === ch.id;
+                                                return (
+                                                    <div
+                                                        key={ch.id + '_sales_tip'}
+                                                        style={{
+                                                            display: 'grid',
+                                                            gridTemplateColumns: '10px minmax(0, 1fr) auto auto',
+                                                            alignItems: 'center',
+                                                            gap: '8px',
+                                                            padding: '4px 6px',
+                                                            borderRadius: '6px',
+                                                            backgroundColor: isRowActive ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                                                            fontSize: '0.74rem',
+                                                        }}
+                                                    >
+                                                        <span style={{ width: '8px', height: '8px', borderRadius: '999px', backgroundColor: ch.color, display: 'inline-block' }} />
+                                                        <span style={{ fontWeight: isRowActive ? '800' : '600', color: '#FFFFFF', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                            {ch.name}
+                                                        </span>
+                                                        <span style={{ fontWeight: '800', color: '#E2E8F0', fontVariantNumeric: 'tabular-nums' }}>
+                                                            {ch.salesSharePct}%
+                                                        </span>
+                                                        <span style={{ fontWeight: '800', color: '#A7F3D0', fontVariantNumeric: 'tabular-nums' }}>
+                                                            {formatMoney(ch.totalSales)}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
                     </div>
 
                     {/* Barra 2: Mix de Utilidad Bruta */}
                     <div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '0.78rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '0.78rem', gap: '8px', flexWrap: 'wrap' }}>
                             <span style={{ fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <DollarSign size={15} color="#059669" /> Mix de Utilidad Bruta Estimada (Costo Vigente): <strong>{formatMoney(channelMixData.reduce((s, c) => s + c.grossProfit, 0))}</strong>
+                                <DollarSign size={15} color="#059669" /> Mix de Utilidad Bruta Estimada (Costo Vigente):{' '}
+                                {loading ? (
+                                    <span className="shimmer" style={{ display: 'inline-block', width: '110px', height: '16px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                                ) : (
+                                    <strong>{formatMoney(channelMixData.reduce((s, c) => s + c.grossProfit, 0))}</strong>
+                                )}
                             </span>
                             <span style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
-                                Sobre {kpis.costCoveragePct}% costeado
+                                {loading ? 'Calculando cobertura...' : `Sobre ${kpis.costCoveragePct}% costeado`}
                             </span>
                         </div>
-                        <div style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
-                            {channelMixData.map(c => (
-                                c.profitSharePct > 0 ? (
+                        {loading ? (
+                            <div className="shimmer" style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px' }} />
+                        ) : (
+                            <div
+                                tabIndex={0}
+                                onMouseEnter={() => setHoveredBarTooltip(prev => ({ bar: 'profit', activeChannelId: prev?.bar === 'profit' ? prev.activeChannelId : null }))}
+                                onMouseLeave={() => setHoveredBarTooltip(null)}
+                                onFocus={() => setHoveredBarTooltip({ bar: 'profit', activeChannelId: null })}
+                                onBlur={() => setHoveredBarTooltip(null)}
+                                style={{ position: 'relative', outline: 'none' }}
+                            >
+                                <div style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex', cursor: 'pointer' }}>
+                                    {channelMixData.map(c => {
+                                        if (c.profitSharePct <= 0) return null;
+                                        const highlightedId = hoveredChannelId || (hoveredBarTooltip?.bar === 'profit' ? hoveredBarTooltip.activeChannelId : null);
+                                        const isDimmed = highlightedId !== null && highlightedId !== c.id;
+                                        return (
+                                            <div
+                                                key={c.id + '_profit_bar'}
+                                                onMouseEnter={() => setHoveredBarTooltip({ bar: 'profit', activeChannelId: c.id })}
+                                                style={{
+                                                    width: `${c.profitSharePct}%`,
+                                                    backgroundColor: c.color,
+                                                    height: '100%',
+                                                    opacity: isDimmed ? 0.35 : 1,
+                                                    transition: 'width 0.3s ease, opacity 0.15s ease'
+                                                }}
+                                            />
+                                        );
+                                    })}
+                                </div>
+
+                                {hoveredBarTooltip?.bar === 'profit' && (
                                     <div
-                                        key={c.id + '_profit_bar'}
-                                        title={`${c.name}: ${c.profitSharePct}% (${formatMoney(c.grossProfit)})`}
+                                        role="tooltip"
                                         style={{
-                                            width: `${c.profitSharePct}%`,
-                                            backgroundColor: c.color,
-                                            height: '100%',
-                                            transition: 'width 0.3s ease'
+                                            position: 'absolute',
+                                            bottom: 'calc(100% + 8px)',
+                                            right: 0,
+                                            zIndex: 40,
+                                            pointerEvents: 'none',
+                                            backgroundColor: '#0F172A',
+                                            color: '#FFFFFF',
+                                            borderRadius: '10px',
+                                            padding: '0.75rem 0.9rem',
+                                            width: '360px',
+                                            maxWidth: '100%',
+                                            boxSizing: 'border-box',
+                                            boxShadow: '0 14px 30px rgba(15, 23, 42, 0.35)',
+                                            border: '1px solid #334155',
                                         }}
-                                    />
-                                ) : null
-                            ))}
-                        </div>
+                                    >
+                                        <div style={{ fontSize: '0.68rem', fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '6px' }}>
+                                            Distribución Utilidad Bruta Estimada
+                                        </div>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                            {channelMixData.map(ch => {
+                                                const isRowActive = hoveredBarTooltip.activeChannelId === ch.id;
+                                                const isNonPositive = ch.grossProfit <= 0;
+                                                return (
+                                                    <div
+                                                        key={ch.id + '_profit_tip'}
+                                                        style={{
+                                                            display: 'grid',
+                                                            gridTemplateColumns: '10px minmax(0, 1fr) auto auto',
+                                                            alignItems: 'center',
+                                                            gap: '8px',
+                                                            padding: '4px 6px',
+                                                            borderRadius: '6px',
+                                                            backgroundColor: isRowActive ? 'rgba(255, 255, 255, 0.12)' : 'transparent',
+                                                            fontSize: '0.74rem',
+                                                        }}
+                                                    >
+                                                        <span style={{ width: '8px', height: '8px', borderRadius: '999px', backgroundColor: ch.color, display: 'inline-block' }} />
+                                                        <span style={{ fontWeight: isRowActive ? '800' : '600', color: '#FFFFFF', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                            {ch.name}
+                                                        </span>
+                                                        <span style={{ fontWeight: '800', color: isNonPositive ? '#FCA5A5' : '#E2E8F0', fontVariantNumeric: 'tabular-nums' }}>
+                                                            {ch.profitSharePct}%
+                                                        </span>
+                                                        <span style={{ fontWeight: '800', color: isNonPositive ? '#FCA5A5' : '#A7F3D0', fontVariantNumeric: 'tabular-nums' }}>
+                                                            {formatMoney(ch.grossProfit)}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
                     </div>
                 </div>
 
                 {/* Tarjetas Comparativas de los 3 Canales */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
-                    {channelMixData.map(ch => (
-                        <div
-                            key={ch.id}
-                            style={{
-                                backgroundColor: 'white',
-                                borderRadius: '10px',
-                                border: `1px solid ${ch.borderColor}`,
-                                padding: '1.15rem',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                justifyContent: 'space-between',
-                                boxShadow: '0 1px 3px rgba(0,0,0,0.03)',
-                                position: 'relative',
-                                overflow: 'hidden'
-                            }}
-                        >
-                            <div style={{ width: '4px', height: '100%', position: 'absolute', left: 0, top: 0, backgroundColor: ch.color }} />
+                    {loading ? (
+                        [0, 1, 2].map(idx => (
+                            <div
+                                key={`channel_skeleton_${idx}`}
+                                style={{
+                                    backgroundColor: 'white',
+                                    borderRadius: '10px',
+                                    border: '1px solid #E2E8F0',
+                                    padding: '1.15rem',
+                                    minHeight: '216px',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    justifyContent: 'space-between',
+                                    gap: '1rem',
+                                }}
+                            >
+                                <div>
+                                    <div className="shimmer" style={{ width: '110px', height: '18px', borderRadius: '6px', backgroundColor: '#E2E8F0', marginBottom: '8px' }} />
+                                    <div className="shimmer" style={{ width: '72%', height: '20px', borderRadius: '6px', backgroundColor: '#E2E8F0', marginBottom: '6px' }} />
+                                    <div className="shimmer" style={{ width: '90%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                                </div>
+                                <div className="shimmer" style={{ width: '100%', height: '72px', borderRadius: '8px', backgroundColor: '#E2E8F0' }} />
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <div className="shimmer" style={{ width: '42%', height: '14px', borderRadius: '4px', backgroundColor: '#E2E8F0' }} />
+                                    <div className="shimmer" style={{ width: '28%', height: '20px', borderRadius: '6px', backgroundColor: '#E2E8F0' }} />
+                                </div>
+                            </div>
+                        ))
+                    ) : (
+                        channelMixData.map(ch => {
+                            const isCardHighlighted = hoveredChannelId === ch.id || hoveredBarTooltip?.activeChannelId === ch.id;
+                            return (
+                                <div
+                                    key={ch.id}
+                                    onMouseEnter={() => setHoveredChannelId(ch.id)}
+                                    onMouseLeave={() => setHoveredChannelId(null)}
+                                    style={{
+                                        backgroundColor: 'white',
+                                        borderRadius: '10px',
+                                        border: `1px solid ${isCardHighlighted ? ch.color : ch.borderColor}`,
+                                        padding: '1.15rem',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        justifyContent: 'space-between',
+                                        boxShadow: isCardHighlighted ? `0 8px 20px -4px rgba(15, 23, 42, 0.12)` : '0 1px 3px rgba(0,0,0,0.03)',
+                                        position: 'relative',
+                                        overflow: 'hidden',
+                                        transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
+                                    }}
+                                >
+                                    <div style={{ width: '4px', height: '100%', position: 'absolute', left: 0, top: 0, backgroundColor: ch.color }} />
 
-                            <div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
                                     <div>
-                                        <span style={{
-                                            fontSize: '0.68rem',
-                                            fontWeight: '800',
-                                            backgroundColor: ch.bgColor,
-                                            color: ch.color,
-                                            padding: '2px 8px',
-                                            borderRadius: '6px',
-                                            textTransform: 'uppercase',
-                                            letterSpacing: '0.04em'
-                                        }}>
-                                            {ch.tag}
-                                        </span>
-                                        <div style={{ fontWeight: '800', fontSize: '0.98rem', color: THEME.colors.textMain, marginTop: '4px' }}>
-                                            {ch.name}
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
+                                            <div>
+                                                <span style={{
+                                                    fontSize: '0.68rem',
+                                                    fontWeight: '800',
+                                                    backgroundColor: ch.bgColor,
+                                                    color: ch.color,
+                                                    padding: '2px 8px',
+                                                    borderRadius: '6px',
+                                                    textTransform: 'uppercase',
+                                                    letterSpacing: '0.04em'
+                                                }}>
+                                                    {ch.tag}
+                                                </span>
+                                                <div style={{ fontWeight: '800', fontSize: '0.98rem', color: THEME.colors.textMain, marginTop: '4px' }}>
+                                                    {ch.name}
+                                                </div>
+                                            </div>
+                                            <span style={{ fontSize: '0.72rem', fontWeight: '700', color: THEME.colors.textSecondary, backgroundColor: '#F8FAFC', padding: '2px 6px', borderRadius: '4px', border: '1px solid #E2E8F0' }}>
+                                                {ch.ordersCount} pedidos
+                                            </span>
+                                        </div>
+
+                                        <p style={{ margin: '0 0 1rem 0', fontSize: '0.74rem', color: THEME.colors.textSecondary, lineHeight: 1.35 }}>
+                                            {ch.description}
+                                        </p>
+                                    </div>
+
+                                    {/* Métricas Duales: Venta vs Utilidad */}
+                                    <div style={{
+                                        backgroundColor: '#F8FAFC',
+                                        borderRadius: '8px',
+                                        padding: '0.75rem 0.85rem',
+                                        display: 'grid',
+                                        gridTemplateColumns: '1fr 1fr',
+                                        gap: '0.75rem',
+                                        border: '1px solid #F1F5F9'
+                                    }}>
+                                        {/* Columna Venta */}
+                                        <div>
+                                            <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary, textTransform: 'uppercase' }}>
+                                                Venta Bruta
+                                            </div>
+                                            <div style={{ fontWeight: '800', fontSize: '0.92rem', color: THEME.colors.textMain, marginTop: '2px' }}>
+                                                {formatMoney(ch.totalSales)}
+                                            </div>
+                                            <div style={{ fontSize: '0.72rem', fontWeight: '800', color: ch.color, marginTop: '2px' }}>
+                                                {ch.salesSharePct}% del total
+                                            </div>
+                                        </div>
+
+                                        {/* Columna Utilidad */}
+                                        <div>
+                                            <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary, textTransform: 'uppercase' }}>
+                                                Utilidad Bruta
+                                            </div>
+                                            <div style={{ fontWeight: '800', fontSize: '0.92rem', color: ch.grossProfit >= 0 ? '#0D7A57' : '#DC2626', marginTop: '2px' }}>
+                                                {formatMoney(ch.grossProfit)}
+                                            </div>
+                                            <div style={{ fontSize: '0.72rem', fontWeight: '800', color: ch.grossProfit >= 0 ? '#0D7A57' : '#DC2626', marginTop: '2px' }}>
+                                                {ch.profitSharePct}% del margen
+                                            </div>
                                         </div>
                                     </div>
-                                    <span style={{ fontSize: '0.72rem', fontWeight: '700', color: THEME.colors.textSecondary, backgroundColor: '#F8FAFC', padding: '2px 6px', borderRadius: '4px', border: '1px solid #E2E8F0' }}>
-                                        {ch.ordersCount} pedidos
-                                    </span>
-                                </div>
 
-                                <p style={{ margin: '0 0 1rem 0', fontSize: '0.74rem', color: THEME.colors.textSecondary, lineHeight: 1.35 }}>
-                                    {ch.description}
-                                </p>
-                            </div>
-
-                            {/* Métricas Duales: Venta vs Utilidad */}
-                            <div style={{
-                                backgroundColor: '#F8FAFC',
-                                borderRadius: '8px',
-                                padding: '0.75rem 0.85rem',
-                                display: 'grid',
-                                gridTemplateColumns: '1fr 1fr',
-                                gap: '0.75rem',
-                                border: '1px solid #F1F5F9'
-                            }}>
-                                {/* Columna Venta */}
-                                <div>
-                                    <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary, textTransform: 'uppercase' }}>
-                                        Venta Bruta
-                                    </div>
-                                    <div style={{ fontWeight: '800', fontSize: '0.92rem', color: THEME.colors.textMain, marginTop: '2px' }}>
-                                        {formatMoney(ch.totalSales)}
-                                    </div>
-                                    <div style={{ fontSize: '0.72rem', fontWeight: '800', color: ch.color, marginTop: '2px' }}>
-                                        {ch.salesSharePct}% del total
+                                    {/* Margen del Canal */}
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.85rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', fontSize: '0.75rem' }}>
+                                        <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
+                                            Margen Estimado{ch.costCoveragePct < 99.5 ? ` (${ch.costCoveragePct}% costeado)` : ''}:
+                                        </span>
+                                        <span style={{
+                                            fontWeight: '900',
+                                            fontSize: '0.82rem',
+                                            color: ch.marginPct >= 25 ? '#0D7A57' : (ch.marginPct >= 18 ? '#D97706' : '#DC2626'),
+                                            backgroundColor: ch.marginPct >= 25 ? '#DCFCE7' : (ch.marginPct >= 18 ? '#FEF3C7' : '#FEE2E2'),
+                                            padding: '2px 8px',
+                                            borderRadius: '5px'
+                                        }}>
+                                            {ch.marginPct.toFixed(1)}% margen
+                                        </span>
                                     </div>
                                 </div>
-
-                                {/* Columna Utilidad */}
-                                <div>
-                                    <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary, textTransform: 'uppercase' }}>
-                                        Utilidad Bruta
-                                    </div>
-                                    <div style={{ fontWeight: '800', fontSize: '0.92rem', color: ch.grossProfit >= 0 ? '#0D7A57' : '#DC2626', marginTop: '2px' }}>
-                                        {formatMoney(ch.grossProfit)}
-                                    </div>
-                                    <div style={{ fontSize: '0.72rem', fontWeight: '800', color: ch.grossProfit >= 0 ? '#0D7A57' : '#DC2626', marginTop: '2px' }}>
-                                        {ch.profitSharePct}% del margen
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* Margen del Canal */}
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.85rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', fontSize: '0.75rem' }}>
-                                <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                                    Margen Estimado{ch.costCoveragePct < 99.5 ? ` (${ch.costCoveragePct}% costeado)` : ''}:
-                                </span>
-                                <span style={{
-                                    fontWeight: '900',
-                                    fontSize: '0.82rem',
-                                    color: ch.marginPct >= 25 ? '#0D7A57' : (ch.marginPct >= 18 ? '#D97706' : '#DC2626'),
-                                    backgroundColor: ch.marginPct >= 25 ? '#DCFCE7' : (ch.marginPct >= 18 ? '#FEF3C7' : '#FEE2E2'),
-                                    padding: '2px 8px',
-                                    borderRadius: '5px'
-                                }}>
-                                    {ch.marginPct.toFixed(1)}% margen
-                                </span>
-                            </div>
-                        </div>
-                    ))}
+                            );
+                        })
+                    )}
                 </div>
             </div>
 
@@ -4275,9 +4800,16 @@ export default function CommercialUnifiedDashboard({
                                     : 'Precio especial ratificado y pedido habilitado (Verde) en Facturación.',
                         });
                         setPreCutPendingOrders((prev) => prev.filter((o) => o.id !== selectedPreCutOrder.id));
-                        setTimeout(() => {
+                        staticDataRef.current = null;
+                        rangeCacheRef.current.clear();
+                        if (preCutRefreshTimerRef.current) {
+                            clearTimeout(preCutRefreshTimerRef.current);
+                        }
+                        preCutRefreshTimerRef.current = setTimeout(() => {
+                            preCutRefreshTimerRef.current = null;
                             setSelectedPreCutOrder(null);
-                            handleRefresh();
+                            setRefreshing(true);
+                            fetchLatestRef.current(true);
                         }, 900);
                     } catch (err: any) {
                         setPreCutModalFeedback({
