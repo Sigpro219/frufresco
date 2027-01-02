@@ -27553,3 +27553,90 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-717.6`: `/api/hr/collaborators`, `/api/hr/collaborators/[id]` y `day-zero/excel-import` validan `site_id`/`site` contra el catálogo gobernado y soportan `bulk_assign_site`; `worldOfficePayrollExport.ts` normaliza `ADMINISTRATIVO`/`BODEGA`/`OPERATIVO`.
 - `GC-717.7`: `HrEquipoTab.tsx` y `HrCollaboratorDrawer.tsx` permiten filtrar por sede, asignar sede masivamente y elegir sede desde el catálogo sin perder `site` legacy ni `cost_center` históricos.
 - `GC-717.8`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/governance/sitesGovernance717.test.ts` y `npm.cmd run bdd-guard` terminan en `EXIT 0`, certificados por `/goldfish` Modo 2.
+
+---
+
+### Escenario 718 — Saneamiento Forense & Claridad Ejecutiva del Cockpit Comercial BI (`v1.9.718`, 2027-01-02)
+
+#### Contexto & Decisiones Aprobadas por el CTO
+- **Alcance:** 100% código TypeScript/React + tests unitarios (**sin migración de base de datos**).
+- **Opción 1A (Un solo semáforo de Costos Críticos en Venta/Web):** La barra superior `CommercialCostAndonBanner.tsx` es la única fuente visible de alerta operativa de costos críticos en venta activa (`evaluateCostAndonStatus`, Pareto vendidos 30d / web). Se retira la píldora redundante `{costAlertStats.expiredCount} Vencidos` del header del Cockpit en `CommercialUnifiedDashboard.tsx` (retirando `'sla'` de `hoveredSentinel` y el import sin usar `getFreshnessSLA`). En el panel inferior *Alertas & Vencimientos Comerciales*, la pestaña/alerta de `costFreshnessPolicy.ts` (`alert-cost-matrix-expired-urgent` y filtro `'costs'`) se etiqueta explícitamente como **Catálogo Total (SLA Categoría)** / **Catálogo Total SLA** para eliminar toda ambigüedad frente a los críticos en venta.
+- **Opción 2A (Venta Bruta + Visibilidad de Notas Crédito):** El número principal de *Ventas del Periodo* se mantiene como **Venta Bruta**, incorporando en el pie de la tarjeta el dato visible de **NC Aprobadas (`billing_returns` filtradas por `status === 'approved' && isCreditNoteReturn(r)`)** asociadas a pedidos del periodo (`-$XX,XM`).
+- **Parking Lot (Fase 2 futura):** Persistir `unit_cost_snapshot` en `order_items` al despacho para margen con costo histórico real (requerirá migración SQL futura).
+
+#### 1. Módulo Puro de Cálculo y Formato BI (`src/lib/commercial/commercialBiUtils.ts`)
+- **`formatCompactCopMoney(num: number | null | undefined): string`:**
+  - Si `num === null || num === undefined || !Number.isFinite(Number(num))`, retorna `'$0'`. Preserva signo negativo (`-$1.270M`).
+  - Convención colombiana (`.` miles, `,` decimales con `toLocaleString('es-CO')`), sin sufijo inglés `B` para miles de millones:
+    - `abs >= 1e12` → `${sign}$${(abs / 1e12).toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Bill.`
+    - `abs >= 1e9 || Math.round(abs / 1e6) >= 1000` (cubre frontera `999_500_000..999_999_999` sin producir `$1000,0M`) → `${sign}$${Math.round(abs / 1e6).toLocaleString('es-CO')}M` (ej. `$1.000M`, `$1.270M`).
+    - `abs >= 1e6` → `${sign}$${(abs / 1e6).toLocaleString('es-CO', { minimumFractionDigits: abs / 1e6 >= 10 ? 1 : 2, maximumFractionDigits: abs / 1e6 >= 10 ? 1 : 2 })}M`.
+    - `abs >= 1e4` → `${sign}$${Math.round(abs / 1e3).toLocaleString('es-CO')}K`.
+    - Menor → `formatMoney(Number(num))`.
+  - `formatHeroSales` se conserva para el número principal de KPI 1 (`$1.333 Millones`).
+- **`normalizeItemWeightKg(quantity: number | string | null | undefined, unit?: string | null, productWeightKg?: number | string | null): { kg: number; nonWeightUnits: number }`:**
+  - Si `!Number.isFinite(Number(quantity)) || Number(quantity) <= 0`, retorna `{ kg: 0, nonWeightUnits: 0 }`.
+  - Las unidades de peso fijo **prevalecen estrictamente** sobre `productWeightKg`:
+    - `kg` / `kilo` / `kilos` / `kilogramo` / `kilogramos` → `{ kg: qty * 1, nonWeightUnits: 0 }`.
+    - `lb` / `libra` / `libras` → `{ kg: qty * 0.5, nonWeightUnits: 0 }` (estándar físico FruFresco).
+    - `paquete 500 gramos` / `500g` / `500 gr` → `{ kg: qty * 0.5, nonWeightUnits: 0 }`.
+    - `paquete 250 gramos` / `250g` / `250 gr` → `{ kg: qty * 0.25, nonWeightUnits: 0 }`.
+    - `g` / `gr` / `grs` / `gramo` / `gramos` → `{ kg: qty / 1000, nonWeightUnits: 0 }`.
+  - Otras unidades (`Unidad`, `Un`, `Cubeta`, `Bulto`, `Atado`, `Canastilla`, `Litro`, vacío, etc.): si `Number.isFinite(Number(productWeightKg)) && Number(productWeightKg) > 0`, retorna `{ kg: qty * Number(productWeightKg), nonWeightUnits: 0 }`; de lo contrario retorna `{ kg: 0, nonWeightUnits: qty }` sin inflar artificialmente los kilos.
+  - En `CommercialUnifiedDashboard.tsx`, la unidad efectiva del ítem se resuelve como `effectiveUnit = it.unit?.trim() || prod?.unit_of_measure || ''`.
+- **`getBogotaBiDateRanges(range: 'today' | '7d' | '15d' | '30d' | '90d' | 'all', todayBogota?: string)`:** Aritmética calendario pura con `getBogotaDateString` y `addBogotaDays` (`@/lib/dateUtils`, Escenario 500):
+  - `today`: `[today, today]` vs `[today-1, today-1]`.
+  - `7d`: `[today-6, today]` vs `[today-13, today-7]`.
+  - `15d`: `[today-14, today]` vs `[today-29, today-15]`.
+  - `30d`: `[today-29, today]` vs `[today-59, today-30]`.
+  - `90d`: `[today-89, today]` vs `[today-179, today-90]`.
+  - `all`: `{ startDate: '2020-01-01', endDate: today, prevStartDate: '2019-01-01', prevEndDate: '2019-12-31', isAll: true }`.
+- **`computeCostedMarginSummary(items, matrixCostMap, latestPurchaseMap)`:**
+  - Firma: `items: ReadonlyArray<{ product_id: string | null; quantity: number | string | null; unit_price: number | string | null }>`, `matrixCostMap: ReadonlyMap<string, number>`, `latestPurchaseMap: ReadonlyMap<string, number>`.
+  - Considera únicamente ítems con `qty > 0 && price > 0` (finitos).
+  - `unitCost = positiveFinite(matrixCostMap.get(pid)) || positiveFinite(latestPurchaseMap.get(pid)) || 0`.
+  - Si `unitCost > 0`: acumula `costedSales += qty * price` y `totalCost += qty * unitCost`; si `unitCost === 0`: acumula `uncostedSales += qty * price`.
+  - `grossProfit = costedSales - totalCost`, `grossItemSales = costedSales + uncostedSales`.
+  - `marginPct = costedSales > 0 ? Math.round((grossProfit / costedSales) * 1000) / 10 : null`.
+  - `costCoveragePct = grossItemSales > 0 ? Math.round((costedSales / grossItemSales) * 1000) / 10 : 0`.
+- **Extensión de tipos en `CommercialUnifiedDashboard.tsx`:**
+  - `ChannelPerformanceItem`: agregar `costedSales: number` y `costCoveragePct: number`.
+  - `kpis`: agregar `approvedCreditNotesAmount: number`, `approvedCreditNotesCount: number`, `costCoveragePct: number`, `nonWeightUnits: number`, `portfolioBuyersCount: number`, `externalBuyersCount: number`.
+
+#### 2. Cero Truncamiento PostgREST (1.000 filas) en `products`, `orders`, `order_items` y `billing_returns`
+- En `src/components/CommercialUnifiedDashboard.tsx`:
+  - `productsRes`: consultar `products` **sin filtro `is_active`** (seleccionando `id, name, sku, accounting_id, category, unit_of_measure, weight_kg, is_active`) con `fetchAllRows` para construir `productMap` completo (incluyendo SKUs inactivos vendidos en el periodo), conservando `activeProducts = products.filter(p => p.is_active === true)` para `costAlertStats` y SLA del catálogo.
+  - Reemplazar los ciclos `.in('order_id', slice)` sin paginación (lotes de 80) por bloques seguros de `25` `order_id`s paginados con `fetchAllRows` (`.select('id, order_id, product_id, quantity, unit_price, unit').in('order_id', slice).order('id', { ascending: true }).range(from, to)`), tanto para `currentItems` como para `prevItems`.
+  - Consultar `leadsRes` con `fetchAllRows` (nota técnica: para `timeRange === 'all'`, `fetchAllRows` tiene `maxRows = 25000` por defecto).
+  - Consultar `billing_returns` vinculadas a `currentOrderIds` en lotes seguros de `25` `order_id`s paginados con `fetchAllRows` (`.select('id, order_id, calculated_amount, status, source, reason, credit_note_number').in('order_id', slice).eq('status', 'approved').order('id', { ascending: true }).range(from, to)`), filtrando obligatoriamente con **`isCreditNoteReturn(r)`** de `@/lib/commercial/pqrAdjustmentEngine` (excluyendo `rectificacion_muelle`, `pqr_ajuste_factura_net` y reposiciones) y sumando `Number.isFinite(Number(r.calculated_amount)) ? Math.max(0, Number(r.calculated_amount)) : 0` en `approvedCreditNotesAmount` / `approvedCreditNotesCount`.
+- En `src/components/CommercialCostAndonBanner.tsx`:
+  - Importar `fetchAllRows` desde `@/lib/supabase`.
+  - Paginar con `fetchAllRows` `prodsRes` (`.order('id', { ascending: true })`), `ccmRes` (`.order('product_id', { ascending: true })`), `ordersRes` (`.order('id', { ascending: true })`) y `order_items` en bloques de `25` `order_id`s (`.order('id', { ascending: true })`).
+
+#### 3. Soberanía Horaria `America/Bogota`, Fecha Operativa (`delivery_date`) y Consistencia de Volumen
+- En `src/components/CommercialUnifiedDashboard.tsx`:
+  - Para rangos acotados (`today`, `7d`, `15d`, `30d`, `90d`), filtrar `orders` actuales por `.gte('delivery_date', startDate).lte('delivery_date', endDate)` y previos por `.gte('delivery_date', prevStartDate).lte('delivery_date', prevEndDate)` (manteniendo `.neq('status', 'cancelled')`), midiendo entregas hasta hoy en Bogotá (`<= today`, excluyendo `delivery_date IS NULL` y entregas futuras `D+1`; subtítulo/tooltip: *"Según fecha de entrega ≤ hoy (Bogotá)"*).
+  - Para `timeRange === 'all'` (`Histórico`), consultar `currentOrders` con `.neq('status', 'cancelled')` **sin** cota superior `.lte('delivery_date', endDate)` (y `prevOrders = []`), incluyendo históricos con `delivery_date IS NULL` o entregas `D+1` ya registradas.
+  - Para filtros por `created_at` (`leads`, `quotes`), usar `getBogotaDayRangeUtcIso(startDate).startUtcIso` (cero ventanas rodantes UTC).
+  - **Consistencia de volumen (`normalizeItemWeightKg`):** Aplicar `normalizeItemWeightKg` de forma homogénea en **`totalVolumeKg`**, **`prevTotalVolumeKg`** (base de `volumeGrowthPct`), **`clientAggMap.volume`**, **`prevClientAggMap.volume`**, **`zoneMap.volumeKg`** y **`clientPinMap.volumeKg`**. `productAgg` (Top 20 rotación por SKU) conserva su unidad nativa (`prod.unit_of_measure`), y en la alerta `alert-cost-matrix-expired-urgent` mostrar la unidad real del producto (`${x.quantity} ${x.unit}`) en lugar del literal fijo `Kg`.
+
+#### 4. Claridad Ejecutiva y Eliminación de Contradicciones en UI
+- **`src/components/CommercialCostAndonBanner.tsx`:** Reemplazar el badge ambiguo `{totalPendingTasks}` (`24`) junto a `Tareas Pendientes` (y retirar la variable huérfana `totalPendingTasks`) por un resumen explícito que omita segmentos en `0` (`parts.join(' · ')` con singular/plural `1 costo` / `N costos`, `1 NC` / `N NC`), con `title` tooltip detallando el desglose completo (`X críticos · Y por vencer · Z NC`).
+- **`src/components/CommercialUnifiedDashboard.tsx`:**
+  - Retirar la píldora redundante `{costAlertStats.expiredCount} Vencidos` del header táctico del Cockpit (Opción 1A), limpiar `'sla'` de `hoveredSentinel` y retirar `getFreshnessSLA` sin usar.
+  - Etiquetar la pestaña/alerta de costos del panel *Alertas & Vencimientos Comerciales* como **Catálogo Total SLA** (y `title`/`dateInfo` de `alert-cost-matrix-expired-urgent` como **Catálogo Total (SLA Categoría)**) para distinguirla del semáforo de productos críticos en venta de la barra superior.
+  - Reemplazar `formatCompactMoney` por `formatCompactCopMoney` (cero sufijo `B` para miles de millones).
+  - **KPI 1 (Ventas del Periodo):** Venta Bruta + `Facturado` / `Sin Facturar` en `$X.XXXM` + `B2B` / `Hogar` + **`NC Aprobadas: -$XX,XM`** (tooltip *"NC aprobadas asociadas a pedidos del periodo"*) cuando `approvedCreditNotesAmount > 0` (Opción 2A).
+  - **KPI 2 (Margen Bruto Estimado):** Título `MARGEN BRUTO ESTIMADO`, pie `Costo vigente · XX,X% costeado` (calculado con `computeCostedMarginSummary`).
+  - **KPI 3 (Volumen Movilizado):** Peso real en `Ton`/`Kg` con `normalizeItemWeightKg` (si `totalVolumeKg === 0 && nonWeightUnits > 0` mostrar `{formatNumber(nonWeightUnits, 0)} unds` en lugar de `0 Kg`); subtítulo `{kpis.totalOrdersCount} pedidos activos` (en vez de *"pedidos cerrados"*); mostrar `+ X unds` si `nonWeightUnits > 0`.
+  - **KPI 4 (Compradores del Periodo):** Título `COMPRADORES DEL PERIODO`, valor `{kpis.portfolioBuyersCount}` `en cartera` (`portfolioBuyersCount = activeBuyersInActivePortfolio`), pie `De {kpis.totalClientsCount} habilitados` + `{kpis.activePortfolioPenetrationPct}% Penetración` (y nota discreta `+ {externalBuyersCount} otros` cuando `externalBuyersCount = Math.max(0, activeBuyersCount - activeBuyersInActivePortfolio) > 0`), alineando tooltip con el Bloque 2 del Tablero Andon para que `portfolioBuyersCount / totalClientsCount` cuadre exacto con el `%`.
+  - **Participación Mixta por Canal:** Cambiar `Mix de Facturación Bruta` (*"Proporción sobre total facturado"*) a `Mix de Venta Bruta Total` (*"Facturado + Pendiente de corte"*), y `Mix de Utilidad Bruta (Ganancia Real)` a `Mix de Utilidad Bruta Estimada (Costo Vigente)`, mostrando `(XX,X% costeado)` en cada canal cuando `costCoveragePct < 99.5`.
+
+#### 5. Criterios de Aceptación (`GC-718.1` a `GC-718.7`)
+- `GC-718.1`: `commercialBiUtils.ts` formatea COP compacto sin `B` para `1e9` (incluyendo frontera `999,5M–999,9M` y negativos/nulos), convierte unidades a `Kg` (`Lb = 0.5`, `Paq 250g/500g`, `weight_kg`, sin inflar unidades sin peso, prevalencia de peso fijo), calcula rangos `America/Bogota` y `computeCostedMarginSummary` tipado.
+- `GC-718.2`: Cero truncamiento PostgREST en `products`, `leads`, `order_items` y `billing_returns` (bloques de 25 + `fetchAllRows`, filtrando NC reales con `isCreditNoteReturn`) en `CommercialUnifiedDashboard.tsx` y `CommercialCostAndonBanner.tsx`.
+- `GC-718.3`: Filtro de periodo sobre `orders.delivery_date` con `getBogotaBiDateRanges` (`America/Bogota`) para rangos acotados y sin cota superior en `all`, y volumen normalizado de forma homogénea en `totalVolumeKg`, `prevTotalVolumeKg`, clientes y zonas.
+- `GC-718.4`: Opción 1A aplicada (sin píldora duplicada `391 Vencidos` en header del Cockpit; etiqueta **Catálogo Total SLA** en Alertas y desglose explícito sin `totalPendingTasks` en `Tareas Pendientes`).
+- `GC-718.5`: Opción 2A aplicada (Venta Bruta + `NC Aprobadas` reales vía `isCreditNoteReturn`) y KPIs/Canales con etiquetas honestas y cuadre matemático verificable (`portfolioBuyersCount / totalClientsCount`).
+- `GC-718.6`: Tests unitarios en `tests/commercial/commercialBi718.test.ts` pasando 100%.
+- `GC-718.7`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/commercial/commercialBi718.test.ts`, `npm.cmd run bdd-guard` y `node scripts/audit-bogota-dates.mjs` en `EXIT 0`, certificados por `/goldfish`.

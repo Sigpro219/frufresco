@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, fetchAllRows } from '@/lib/supabase';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { formatMoney } from '@/lib/adminTheme';
 import { evaluateCostAndonStatus } from '@/lib/commercial/costFreshnessGuard';
@@ -167,19 +167,31 @@ export default function CommercialCostAndonBanner({
                 const start30d = addBogotaDays(todayBogota, -30);
 
                 const [prodsRes, ccmRes, ordersRes] = await Promise.all([
-                    supabase
-                        .from('products')
-                        .select('id, accounting_id, name, show_on_web')
-                        .eq('is_active', true),
-                    supabase
-                        .from('commercial_cost_matrix')
-                        .select('product_id, manual_cost, updated_at')
-                        .eq('is_active', true),
-                    supabase
-                        .from('orders')
-                        .select('id')
-                        .gte('delivery_date', start30d)
-                        .neq('status', 'cancelled'),
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('products')
+                            .select('id, accounting_id, name, show_on_web')
+                            .eq('is_active', true)
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    ),
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('commercial_cost_matrix')
+                            .select('product_id, manual_cost, updated_at')
+                            .eq('is_active', true)
+                            .order('product_id', { ascending: true })
+                            .range(from, to)
+                    ),
+                    fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('orders')
+                            .select('id')
+                            .gte('delivery_date', start30d)
+                            .neq('status', 'cancelled')
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    ),
                     loadPendingCreditNotes(),
                 ]);
 
@@ -187,12 +199,16 @@ export default function CommercialCostAndonBanner({
 
                 const soldMap = new Map<string, number>();
                 const orderIds = (ordersRes.data || []).map((o: any) => o.id).filter(Boolean);
-                for (let i = 0; i < orderIds.length; i += 200) {
-                    const chunk = orderIds.slice(i, i + 200);
-                    const { data: oiRows } = await supabase
-                        .from('order_items')
-                        .select('product_id, quantity')
-                        .in('order_id', chunk);
+                for (let i = 0; i < orderIds.length; i += 25) {
+                    const chunk = orderIds.slice(i, i + 25);
+                    const { data: oiRows } = await fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('order_items')
+                            .select('id, product_id, quantity')
+                            .in('order_id', chunk)
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    );
                     (oiRows || []).forEach((oi: any) => {
                         if (oi.product_id) {
                             soldMap.set(
@@ -285,10 +301,16 @@ export default function CommercialCostAndonBanner({
             .map((it) => (it.accountingId ? `#${it.accountingId} ${it.name}` : it.name))
             .join(' · ');
 
-    const totalPendingTasks =
-        (criticalItems.length > 0 ? 1 : 0) +
-        (warningItems.length > 0 ? 1 : 0) +
-        pendingNcGroups.length;
+    const totalCostAlerts = criticalItems.length + warningItems.length;
+    const pendingSummaryParts: string[] = [];
+    if (totalCostAlerts > 0) {
+        pendingSummaryParts.push(`${totalCostAlerts} ${totalCostAlerts === 1 ? 'costo' : 'costos'}`);
+    }
+    if (pendingNcGroups.length > 0) {
+        pendingSummaryParts.push(`${pendingNcGroups.length} NC`);
+    }
+    const pendingSummaryLabel = pendingSummaryParts.join(' · ');
+    const pendingSummaryTooltip = `${criticalItems.length} críticos · ${warningItems.length} por vencer · ${pendingNcGroups.length} NC pendientes`;
 
     const totalNcAmount = pendingNcGroups.reduce((sum, g) => sum + g.totalAmount, 0);
     const activeGroup = pendingNcGroups[selectedGroupIdx] || pendingNcGroups[0] || null;
@@ -424,6 +446,7 @@ export default function CommercialCostAndonBanner({
                             Tareas Pendientes
                         </span>
                         <span
+                            title={pendingSummaryTooltip}
                             style={{
                                 fontSize: '0.7rem',
                                 fontWeight: 800,
@@ -433,7 +456,7 @@ export default function CommercialCostAndonBanner({
                                 borderRadius: '999px',
                             }}
                         >
-                            {totalPendingTasks}
+                            {pendingSummaryLabel}
                         </span>
                     </div>
 

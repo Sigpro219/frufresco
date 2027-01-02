@@ -50,7 +50,14 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { Map as GoogleMap, Marker, InfoWindow, useMap } from '@vis.gl/react-google-maps';
-import { evaluateCostFreshness, getFreshnessSLA } from '@/lib/commercial/costFreshnessPolicy';
+import { evaluateCostFreshness } from '@/lib/commercial/costFreshnessPolicy';
+import {
+    formatCompactCopMoney,
+    normalizeItemWeightKg,
+    getBogotaBiDateRanges,
+    computeCostedMarginSummary,
+} from '@/lib/commercial/commercialBiUtils';
+import { isCreditNoteReturn } from '@/lib/commercial/pqrAdjustmentEngine';
 import WeeklyMarketBulletinModal from './WeeklyMarketBulletinModal';
 import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from './SpecialClientBadge';
@@ -65,11 +72,13 @@ interface ChannelPerformanceItem {
     borderColor: string;
     ordersCount: number;
     totalSales: number;
+    costedSales: number;
     totalCost: number;
     grossProfit: number;
     salesSharePct: number;
     profitSharePct: number;
     marginPct: number;
+    costCoveragePct: number;
 }
 
 
@@ -250,20 +259,8 @@ function MapFocusController({ target }: { target: { lat: number; lng: number } |
     return null;
 }
 
-// Compact money formatter for large figures ($9.87B, $35.9M, $45.000)
-const formatCompactMoney = (num: number): string => {
-    if (num === null || num === undefined || isNaN(num)) return '$0';
-    const abs = Math.abs(num);
-    const sign = num < 0 ? '-' : '';
-    if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}B`;
-    if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
-    if (abs >= 1e6) {
-        const val = abs / 1e6;
-        return `${sign}$${val.toFixed(val >= 10 ? 1 : 2)}M`;
-    }
-    if (abs >= 1e4) return `${sign}$${Math.round(abs / 1e3)}K`;
-    return formatMoney(num);
-};
+// Compact money formatter using Colombian es-CO conventions without English "B" suffix
+const formatCompactMoney = formatCompactCopMoney;
 
 // Formatter for logistics volume in Tons (e.g., "0,53 Ton", "25,77 Ton", "62,61 Ton")
 const formatVolumeTon = (kg: number): string => {
@@ -509,13 +506,19 @@ export default function CommercialUnifiedDashboard({
         unbilledDeliveredSales: 0,
         billedOrdersCount: 0,
         unbilledOrdersCount: 0,
+        approvedCreditNotesAmount: 0,
+        approvedCreditNotesCount: 0,
         prevTotalSales: 0,
         salesGrowthPct: 0,
         weightedMargin: null as number | null,
+        costCoveragePct: 0,
         totalVolumeKg: 0,
+        nonWeightUnits: 0,
         prevTotalVolumeKg: 0,
         volumeGrowthPct: 0,
         activeClientsCount: 0,
+        portfolioBuyersCount: 0,
+        externalBuyersCount: 0,
         totalClientsCount: 0,
         totalOrdersCount: 0,
         activePortfolioPenetrationPct: 0
@@ -586,7 +589,7 @@ export default function CommercialUnifiedDashboard({
     const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number } | null>(null);
 
     // Tactical Sentinels Hover State (Floating Popovers)
-    const [hoveredSentinel, setHoveredSentinel] = useState<'bulletin' | 'sla' | 'unpriced' | 'precut' | null>(null);
+    const [hoveredSentinel, setHoveredSentinel] = useState<'bulletin' | 'unpriced' | 'precut' | null>(null);
 
     // Weekly Market Bulletin HITL state
     const [isBulletinModalOpen, setIsBulletinModalOpen] = useState(false);
@@ -598,64 +601,20 @@ export default function CommercialUnifiedDashboard({
         emails_enqueued?: number;
     } | null>(null);
 
-    // Calculate dates based on timeRange
+    // Calculate Bogota-sovereign calendar dates based on timeRange
     const getDateRanges = useCallback((range: TimeRange) => {
-        const now = new Date();
-        let startDate: Date;
-        let prevStartDate: Date;
-        let prevEndDate: Date;
-
-        switch (range) {
-            case 'today': {
-                const todayStr = getBogotaDateString();
-                const todayRange = getBogotaDayRangeUtcIso(todayStr);
-                const yestRange = getBogotaDayRangeUtcIso(addBogotaDays(todayStr, -1));
-                return {
-                    startIso: todayRange.startUtcIso,
-                    prevStartIso: yestRange.startUtcIso,
-                    prevEndIso: yestRange.endUtcIso
-                };
-            }
-            case '7d':
-                startDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-                prevEndDate = new Date(startDate.getTime() - 1);
-                prevStartDate = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-                break;
-            case '15d':
-                startDate = new Date(now.getTime() - 15 * 24 * 60 * 60 * 1000);
-                prevEndDate = new Date(startDate.getTime() - 1);
-                prevStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-                break;
-            case '90d':
-                startDate = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-                prevEndDate = new Date(startDate.getTime() - 1);
-                prevStartDate = new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000);
-                break;
-            case 'all':
-                return {
-                    startIso: '2020-01-01T00:00:00.000-05:00',
-                    prevStartIso: '2019-01-01T00:00:00.000-05:00',
-                    prevEndIso: '2019-12-31T23:59:59.999-05:00'
-                };
-            case '30d':
-            default:
-                startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-                prevEndDate = new Date(startDate.getTime() - 1);
-                prevStartDate = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-                break;
-        }
-
+        const ranges = getBogotaBiDateRanges(range);
+        const startIso = getBogotaDayRangeUtcIso(ranges.startDate).startUtcIso;
         return {
-            startIso: startDate.toISOString(),
-            prevStartIso: prevStartDate.toISOString(),
-            prevEndIso: prevEndDate.toISOString()
+            ...ranges,
+            startIso,
         };
     }, []);
 
     const fetchAllData = useCallback(async () => {
         setLoading(true);
         try {
-            const { startIso, prevStartIso, prevEndIso } = getDateRanges(timeRange);
+            const { startDate, endDate, prevStartDate, prevEndDate, isAll, startIso } = getDateRanges(timeRange);
 
             // 1. Fetch Profiles (con georreferenciación GPS real y estado activo, paginado >1000)
             const { data: profilesData } = await fetchAllRows<any>((from, to) =>
@@ -683,8 +642,7 @@ export default function CommercialUnifiedDashboard({
                 fetchAllRows<any>((from, to) =>
                     supabase
                         .from('products')
-                        .select('id, name, sku, accounting_id, category, unit_of_measure, is_active')
-                        .eq('is_active', true)
+                        .select('id, name, sku, accounting_id, category, unit_of_measure, weight_kg, is_active')
                         .order('id', { ascending: true })
                         .range(from, to)
                 ),
@@ -704,9 +662,13 @@ export default function CommercialUnifiedDashboard({
                 fetchAllRows<{ product_id: string; unit_price: number; created_at: string; payment_method: string; raw_data_source: string }>(
                     (from, to) => supabase.from('purchases').select('product_id, unit_price, created_at, payment_method, raw_data_source').order('created_at', { ascending: false }).range(from, to)
                 ),
-                supabase
-                    .from('leads')
-                    .select('id, status, created_at'),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('leads')
+                        .select('id, status, created_at')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
                 fetchAllRows<any>((from, to) =>
                     supabase
                         .from('quotes')
@@ -762,6 +724,7 @@ export default function CommercialUnifiedDashboard({
 
             const productMap = new Map<string, any>();
             (productsRes.data || []).forEach(p => productMap.set(p.id, p));
+            const activeProducts = (productsRes.data || []).filter((p: any) => p.is_active === true);
 
             const matrixCostMap = new Map<string, number>();
             const matrixRecordMap = new Map<string, any>();
@@ -793,58 +756,95 @@ export default function CommercialUnifiedDashboard({
             }
             setScarcityLockedMap(currentScarcityMap);
 
-            // 3. Fetch Orders in current period and previous period (paginado >1000 con coordenadas de despacho)
+            // 3. Fetch Orders in current period and previous period (paginado >1000 por delivery_date en America/Bogota)
             const [currentOrdersRes, prevOrdersRes] = await Promise.all([
-                fetchAllRows<any>((from, to) =>
-                    supabase
+                fetchAllRows<any>((from, to) => {
+                    let q = supabase
                         .from('orders')
                         .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
-                        .neq('status', 'cancelled')
-                        .gte('created_at', startIso)
-                        .order('id', { ascending: true })
-                        .range(from, to)
-                ),
-                fetchAllRows<any>((from, to) =>
-                    supabase
-                        .from('orders')
-                        .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
-                        .neq('status', 'cancelled')
-                        .gte('created_at', prevStartIso)
-                        .lte('created_at', prevEndIso)
-                        .order('id', { ascending: true })
-                        .range(from, to)
-                )
+                        .neq('status', 'cancelled');
+                    if (!isAll) {
+                        q = q.gte('delivery_date', startDate).lte('delivery_date', endDate);
+                    }
+                    return q.order('id', { ascending: true }).range(from, to);
+                }),
+                isAll
+                    ? Promise.resolve({ data: [] as any[], error: null })
+                    : fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('orders')
+                            .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
+                            .neq('status', 'cancelled')
+                            .gte('delivery_date', prevStartDate)
+                            .lte('delivery_date', prevEndDate)
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    )
             ]);
             const currentOrders = currentOrdersRes.data || [];
             const prevOrders = prevOrdersRes.data || [];
 
-            // 4. Fetch Order Items for current orders and prev orders
+            // 4. Fetch Order Items & Approved Credit Notes (bloques de 25 con fetchAllRows, cero truncamiento 1000 filas)
             const currentOrderIds = currentOrders.map(o => o.id);
             const prevOrderIds = prevOrders.map(o => o.id);
 
-            let currentItems: any[] = [];
+            const currentItems: any[] = [];
+            let approvedCreditNotesAmount = 0;
+            let approvedCreditNotesCount = 0;
             if (currentOrderIds.length > 0) {
-                for (let i = 0; i < currentOrderIds.length; i += 80) {
-                    const slice = currentOrderIds.slice(i, i + 80);
-                    const { data: batchItems } = await supabase
-                        .from('order_items')
-                        .select('id, order_id, product_id, quantity, unit_price')
-                        .in('order_id', slice);
-                    if (batchItems) currentItems.push(...batchItems);
+                for (let i = 0; i < currentOrderIds.length; i += 25) {
+                    const slice = currentOrderIds.slice(i, i + 25);
+                    const [itemsBatch, returnsBatch] = await Promise.all([
+                        fetchAllRows<any>((from, to) =>
+                            supabase
+                                .from('order_items')
+                                .select('id, order_id, product_id, quantity, unit_price, unit')
+                                .in('order_id', slice)
+                                .order('id', { ascending: true })
+                                .range(from, to)
+                        ),
+                        fetchAllRows<any>((from, to) =>
+                            supabase
+                                .from('billing_returns')
+                                .select('id, order_id, calculated_amount, status, source, reason, credit_note_number')
+                                .in('order_id', slice)
+                                .eq('status', 'approved')
+                                .order('id', { ascending: true })
+                                .range(from, to)
+                        )
+                    ]);
+                    if (itemsBatch.data) currentItems.push(...itemsBatch.data);
+                    for (const ret of returnsBatch.data || []) {
+                        if (ret.status === 'approved' && isCreditNoteReturn(ret)) {
+                            const amt = Number(ret.calculated_amount);
+                            approvedCreditNotesAmount += Number.isFinite(amt) ? Math.max(0, amt) : 0;
+                            approvedCreditNotesCount += 1;
+                        }
+                    }
                 }
             }
 
-            let prevItems: any[] = [];
+            const prevItems: any[] = [];
             if (prevOrderIds.length > 0) {
-                for (let i = 0; i < prevOrderIds.length; i += 80) {
-                    const slice = prevOrderIds.slice(i, i + 80);
-                    const { data: batchItems } = await supabase
-                        .from('order_items')
-                        .select('id, order_id, product_id, quantity, unit_price')
-                        .in('order_id', slice);
+                for (let i = 0; i < prevOrderIds.length; i += 25) {
+                    const slice = prevOrderIds.slice(i, i + 25);
+                    const { data: batchItems } = await fetchAllRows<any>((from, to) =>
+                        supabase
+                            .from('order_items')
+                            .select('id, order_id, product_id, quantity, unit_price, unit')
+                            .in('order_id', slice)
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    );
                     if (batchItems) prevItems.push(...batchItems);
                 }
             }
+
+            const getItemWeight = (it: any) => {
+                const prod = productMap.get(it.product_id);
+                const effectiveUnit = String(it.unit || '').trim() || prod?.unit_of_measure || '';
+                return normalizeItemWeightKg(it.quantity, effectiveUnit, prod?.weight_kg);
+            };
 
             // Map order items by order_id
             const currentItemsByOrder = new Map<string, any[]>();
@@ -882,7 +882,7 @@ export default function CommercialUnifiedDashboard({
             });
 
             // Canal aggregation map (Mix de Venta vs Utilidad)
-            const channelAgg = {
+                const channelAgg = {
                 special_chains: {
                     id: 'special_chains' as const,
                     name: 'Cadenas / Acuerdos Especiales',
@@ -894,11 +894,13 @@ export default function CommercialUnifiedDashboard({
                     ordersCount: 0,
                     totalSales: 0,
                     costedSales: 0,
+                    uncostedSales: 0,
                     totalCost: 0,
                     grossProfit: 0,
                     salesSharePct: 0,
                     profitSharePct: 0,
-                    marginPct: 0
+                    marginPct: 0,
+                    costCoveragePct: 0
                 },
                 b2b_standard: {
                     id: 'b2b_standard' as const,
@@ -911,11 +913,13 @@ export default function CommercialUnifiedDashboard({
                     ordersCount: 0,
                     totalSales: 0,
                     costedSales: 0,
+                    uncostedSales: 0,
                     totalCost: 0,
                     grossProfit: 0,
                     salesSharePct: 0,
                     profitSharePct: 0,
-                    marginPct: 0
+                    marginPct: 0,
+                    costCoveragePct: 0
                 },
                 b2c_home: {
                     id: 'b2c_home' as const,
@@ -928,11 +932,13 @@ export default function CommercialUnifiedDashboard({
                     ordersCount: 0,
                     totalSales: 0,
                     costedSales: 0,
+                    uncostedSales: 0,
                     totalCost: 0,
                     grossProfit: 0,
                     salesSharePct: 0,
                     profitSharePct: 0,
-                    marginPct: 0
+                    marginPct: 0,
+                    costCoveragePct: 0
                 }
             };
 
@@ -967,20 +973,11 @@ export default function CommercialUnifiedDashboard({
                 channelAgg[chKey].totalSales += amt;
 
                 const oItems = currentItemsByOrder.get(o.id) || [];
-                let oCost = 0;
-                let oCostedSales = 0;
-                oItems.forEach(it => {
-                    const qty = Number(it.quantity || 0);
-                    const price = Number(it.unit_price || 0);
-                    const unitCost = matrixCostMap.get(it.product_id) || latestPurchaseMap.get(it.product_id) || 0;
-                    if (unitCost > 0 && price > 0) {
-                        oCost += qty * unitCost;
-                        oCostedSales += qty * price;
-                    }
-                });
-                channelAgg[chKey].costedSales += oCostedSales;
-                channelAgg[chKey].totalCost += oCost;
-                channelAgg[chKey].grossProfit += (oCostedSales - oCost);
+                const chMargin = computeCostedMarginSummary(oItems, matrixCostMap, latestPurchaseMap);
+                channelAgg[chKey].costedSales += chMargin.costedSales;
+                channelAgg[chKey].uncostedSales += chMargin.uncostedSales;
+                channelAgg[chKey].totalCost += chMargin.totalCost;
+                channelAgg[chKey].grossProfit += chMargin.grossProfit;
 
                 const isBilled = Boolean((o as any).billing_cut_id || (o as any).invoice_id);
                 if (isBilled) {
@@ -1003,9 +1000,8 @@ export default function CommercialUnifiedDashboard({
                     cRecord.amount += amt;
                     cRecord.orderCount += 1;
 
-                    const oItems = currentItemsByOrder.get(o.id) || [];
                     oItems.forEach(it => {
-                        cRecord.volume += Number(it.quantity || 0);
+                        cRecord.volume += getItemWeight(it).kg;
                     });
                 }
             });
@@ -1026,7 +1022,7 @@ export default function CommercialUnifiedDashboard({
 
                     const oItems = prevItemsByOrder.get(o.id) || [];
                     oItems.forEach(it => {
-                        pRecord.volume += Number(it.quantity || 0);
+                        pRecord.volume += getItemWeight(it).kg;
                     });
                 }
             });
@@ -1036,41 +1032,32 @@ export default function CommercialUnifiedDashboard({
                 ? Math.round(((totalSales - prevTotalSales) / prevTotalSales) * 1000) / 10 
                 : 0;
 
-            // Total volume in Kg/Units
+            // Total volume normalized in Kg + non-weight units
             let totalVolumeKg = 0;
+            let nonWeightUnits = 0;
             currentItems.forEach(it => {
-                totalVolumeKg += Number(it.quantity || 0);
+                const w = getItemWeight(it);
+                totalVolumeKg += w.kg;
+                nonWeightUnits += w.nonWeightUnits;
             });
 
             let prevTotalVolumeKg = 0;
             prevItems.forEach(it => {
-                prevTotalVolumeKg += Number(it.quantity || 0);
+                prevTotalVolumeKg += getItemWeight(it).kg;
             });
 
             const volumeGrowthPct = prevTotalVolumeKg > 0
                 ? Math.round(((totalVolumeKg - prevTotalVolumeKg) / prevTotalVolumeKg) * 1000) / 10
                 : 0;
 
-            // --- WEIGHTED GROSS MARGIN ON ACTUAL ITEMS ---
-            let totalItemRevenue = 0;
-            let totalItemCost = 0;
-
-            currentItems.forEach(it => {
-                const qty = Number(it.quantity || 0);
-                if (qty <= 0) return;
-
-                const price = Number(it.unit_price || 0);
-                const cost = matrixCostMap.get(it.product_id) || latestPurchaseMap.get(it.product_id) || 0;
-
-                if (price > 0 && cost > 0) {
-                    totalItemRevenue += qty * price;
-                    totalItemCost += qty * cost;
-                }
-            });
-
-            const weightedMargin = totalItemRevenue > 0
-                ? Math.round(((totalItemRevenue - totalItemCost) / totalItemRevenue) * 1000) / 10
-                : null;
+            // --- WEIGHTED GROSS MARGIN ON ACTUAL ITEMS (COSTO VIGENTE) ---
+            const marginSummary = computeCostedMarginSummary(
+                currentItems,
+                matrixCostMap,
+                latestPurchaseMap
+            );
+            const weightedMargin = marginSummary.marginPct;
+            const costCoveragePct = marginSummary.costCoveragePct;
 
             // Finalizar cálculo de participación de canales (Mix Venta vs Utilidad)
             const totalChannelSales = Object.values(channelAgg).reduce((sum, c) => sum + c.totalSales, 0);
@@ -1080,11 +1067,14 @@ export default function CommercialUnifiedDashboard({
                 const salesSharePct = totalChannelSales > 0 ? (c.totalSales / totalChannelSales) * 100 : 0;
                 const profitSharePct = totalChannelProfit > 0 ? (c.grossProfit / totalChannelProfit) * 100 : 0;
                 const marginPct = c.costedSales > 0 ? (c.grossProfit / c.costedSales) * 100 : 0;
+                const chGrossItemSales = c.costedSales + c.uncostedSales;
+                const chCostCoveragePct = chGrossItemSales > 0 ? (c.costedSales / chGrossItemSales) * 100 : 0;
                 return {
                     ...c,
                     salesSharePct: Math.round(salesSharePct * 10) / 10,
                     profitSharePct: Math.round(profitSharePct * 10) / 10,
-                    marginPct: Math.round(marginPct * 10) / 10
+                    marginPct: Math.round(marginPct * 10) / 10,
+                    costCoveragePct: Math.round(chCostCoveragePct * 10) / 10
                 };
             });
             setChannelMixData(computedChannels);
@@ -1172,13 +1162,19 @@ export default function CommercialUnifiedDashboard({
                 unbilledDeliveredSales,
                 billedOrdersCount,
                 unbilledOrdersCount,
+                approvedCreditNotesAmount: Math.round(approvedCreditNotesAmount),
+                approvedCreditNotesCount,
                 prevTotalSales,
                 salesGrowthPct,
                 weightedMargin,
+                costCoveragePct,
                 totalVolumeKg: Math.round(totalVolumeKg),
+                nonWeightUnits: Math.round(nonWeightUnits),
                 prevTotalVolumeKg: Math.round(prevTotalVolumeKg),
                 volumeGrowthPct,
                 activeClientsCount: activeBuyersCount,
+                portfolioBuyersCount: activeBuyersInActivePortfolio,
+                externalBuyersCount: Math.max(0, activeBuyersCount - activeBuyersInActivePortfolio),
                 totalClientsCount: activeRegisteredClientIds.size,
                 totalOrdersCount: currentOrders.length,
                 activePortfolioPenetrationPct
@@ -1304,7 +1300,7 @@ export default function CommercialUnifiedDashboard({
             matrixCostMap.forEach((matCost, pId) => {
                 const lastPurch = latestPurchaseMap.get(pId);
                 const prod = productMap.get(pId);
-                if (matCost > 0 && lastPurch && lastPurch > 0 && prod) {
+                if (matCost > 0 && lastPurch && lastPurch > 0 && prod && prod.is_active === true) {
                     const variancePct = Math.round(((lastPurch - matCost) / matCost) * 1000) / 10;
                     if (variancePct > 1) {
                         upsList.push({
@@ -1370,9 +1366,9 @@ export default function CommercialUnifiedDashboard({
             let dueSoonCount = 0;
             let freshCount = 0;
             let noRefCount = 0;
-            const criticalExpiredItems: Array<{ id: string; name: string; category: string; daysOld: number; quantity: number }> = [];
+            const criticalExpiredItems: Array<{ id: string; name: string; category: string; unit: string; daysOld: number; quantity: number }> = [];
 
-            (productsRes.data || []).forEach(prod => {
+            activeProducts.forEach(prod => {
                 const mat = matrixRecordMap.get(prod.id);
                 const pur = latestPurchaseRecordMap.get(prod.id);
                 let latestDate: string | Date | null = null;
@@ -1417,6 +1413,7 @@ export default function CommercialUnifiedDashboard({
                         id: prod.id,
                         name: prod.name,
                         category: formatCategoryName(prod.category),
+                        unit: prod.unit_of_measure || 'Kg',
                         daysOld: lifecycle.daysOld,
                         quantity: soldQty
                     });
@@ -1437,7 +1434,7 @@ export default function CommercialUnifiedDashboard({
                 dueSoonCount,
                 freshCount,
                 noRefCount,
-                totalCount: productsRes.data?.length || 0,
+                totalCount: activeProducts.length,
                 criticalExpiredNames: criticalNames
             });
 
@@ -1451,11 +1448,11 @@ export default function CommercialUnifiedDashboard({
                     id: 'alert-cost-matrix-expired-urgent',
                     type: 'cost_expired',
                     severity: 'critical',
-                    title: `${totalRequiringRecotization} Productos Requieren Recotización Urgente`,
+                    title: `Catálogo Total (SLA Categoría): ${totalRequiringRecotization} Productos Sin Vigencia`,
                     subtitle: highVolumeExpired.length > 0
-                        ? `Alerta de margen: ${highVolumeExpired.slice(0, 3).map(x => `${x.name} (${x.quantity} Kg)`).join(', ')} tienen costo desactualizado.`
-                        : `Productos con costo de compra vencido (>SLA o sin referencia base). Requieren actualizar precio en Corabastos.`,
-                    dateInfo: `${expiredCount} por SLA + ${noRefCount} sin referencia`,
+                        ? `Alerta de margen: ${highVolumeExpired.slice(0, 3).map(x => `${x.name} (${x.quantity} ${x.unit})`).join(', ')} tienen costo desactualizado.`
+                        : `Productos del catálogo activo con costo vencido (>SLA categoría o sin referencia base).`,
+                    dateInfo: `${expiredCount} por SLA categoría + ${noRefCount} sin referencia (ver críticos en venta arriba)`,
                     linkUrl: '/admin/commercial?tab=operations&subtab=cost-matrix',
                     linkText: 'Recotizar en Matriz'
                 });
@@ -1622,9 +1619,9 @@ export default function CommercialUnifiedDashboard({
                 let orderVol = 0;
                 const oItems = currentItemsByOrder.get(o.id) || [];
                 oItems.forEach(it => {
-                    const q = Number(it.quantity || 0);
-                    rec.volumeKg += q;
-                    orderVol += q;
+                    const qKg = getItemWeight(it).kg;
+                    rec.volumeKg += qKg;
+                    orderVol += qKg;
                 });
 
                 // Client Map Pin aggregation
@@ -1982,134 +1979,7 @@ export default function CommercialUnifiedDashboard({
                             )}
                         </div>
 
-                        {/* 2. CENTINELA TÁCTICO: ALERTA SLA RECOTIZACIÓN */}
-                        {costAlertStats.expiredCount > 0 && (
-                            <div 
-                                style={{ position: 'relative' }}
-                                onMouseEnter={() => { if (!loading && !refreshing) setHoveredSentinel('sla'); }}
-                                onMouseLeave={() => setHoveredSentinel(null)}
-                            >
-                                <button
-                                    type="button"
-                                    disabled={loading || refreshing}
-                                    onClick={() => {
-                                        if (onNavigateToCostMatrix) {
-                                            onNavigateToCostMatrix();
-                                        } else {
-                                            window.location.href = '/admin/commercial?tab=operations&subtab=cost-matrix';
-                                        }
-                                    }}
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '5px',
-                                        padding: '0.34rem 0.6rem',
-                                        borderRadius: '9px',
-                                        border: '1px solid #FCA5A5',
-                                        backgroundColor: hoveredSentinel === 'sla' ? '#FEE2E2' : '#FEF2F2',
-                                        color: '#991B1B',
-                                        fontSize: '0.72rem',
-                                        fontWeight: '800',
-                                        whiteSpace: 'nowrap',
-                                        cursor: (loading || refreshing) ? 'wait' : 'pointer',
-                                        transition: 'all 0.15s ease',
-                                        boxShadow: '0 2px 5px rgba(220, 38, 38, 0.1)'
-                                    }}
-                                >
-                                    <span style={{
-                                        width: '7px',
-                                        height: '7px',
-                                        borderRadius: '999px',
-                                        backgroundColor: '#DC2626',
-                                        boxShadow: '0 0 0 2px rgba(220, 38, 38, 0.4)',
-                                        display: 'inline-block'
-                                    }} />
-                                    <AlertTriangle size={13} color="#DC2626" />
-                                    {(loading || refreshing) ? (
-                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                                            <AntigravityDotsSpinner size="xs" color="danger" label="Actualizando vencidos" />
-                                            <span>Vencidos</span>
-                                        </span>
-                                    ) : (
-                                        <span>{costAlertStats.expiredCount} Vencidos</span>
-                                    )}
-                                </button>
-
-                                {/* POPOVER FLOTANTE EN HOVER: ALERTA SLA */}
-                                {!loading && !refreshing && hoveredSentinel === 'sla' && (
-                                    <div 
-                                        style={{
-                                            position: 'absolute',
-                                            top: 'calc(100% + 8px)',
-                                            right: 0,
-                                            zIndex: 1000,
-                                            width: '420px',
-                                            backgroundColor: '#FFFFFF',
-                                            border: '1px solid #FECACA',
-                                            borderLeft: '4px solid #DC2626',
-                                            borderRadius: '14px',
-                                            padding: '1.15rem',
-                                            boxShadow: '0 20px 40px -5px rgba(0, 0, 0, 0.25)',
-                                            color: '#1E293B',
-                                            animation: 'fadeIn 0.15s ease'
-                                        }}
-                                    >
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
-                                            <div style={{ width: '28px', height: '28px', borderRadius: '7px', backgroundColor: '#FEE2E2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                <AlertTriangle size={16} color="#DC2626" />
-                                            </div>
-                                            <div style={{ flex: 1 }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    <h4 style={{ margin: 0, fontSize: '0.85rem', fontWeight: '900', color: '#991B1B' }}>
-                                                        Alerta Operativa de Precios
-                                                    </h4>
-                                                    <span style={{ fontSize: '0.65rem', fontWeight: '800', backgroundColor: '#DC2626', color: 'white', padding: '1px 6px', borderRadius: '4px' }}>
-                                                        Costos Vencidos
-                                                    </span>
-                                                </div>
-                                                <span style={{ fontSize: '0.72rem', color: '#64748B' }}>
-                                                    {costAlertStats.expiredCount} productos requieren recotización ({costAlertStats.slaExpiredCount} caducados + {costAlertStats.noRefCount} sin costo inicial)
-                                                </span>
-                                            </div>
-                                        </div>
-                                        <p style={{ margin: '0 0 0.85rem 0', fontSize: '0.74rem', color: '#B91C1C', lineHeight: 1.4 }}>
-                                            {costAlertStats.criticalExpiredNames.length > 0
-                                                ? `Prioridad alta en venta: ${costAlertStats.criticalExpiredNames.slice(0, 3).join(', ')}${costAlertStats.criticalExpiredNames.length > 3 ? ` y ${costAlertStats.criticalExpiredNames.length - 3} más.` : '.'} Riesgo de descalce de margen en cotizaciones vivas.`
-                                                : 'Precios de compra sin vigencia según perecibilidad.'}
-                                        </p>
-                                        <div style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9' }}>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    if (onNavigateToCostMatrix) {
-                                                        onNavigateToCostMatrix();
-                                                    } else {
-                                                        window.location.href = '/admin/commercial?tab=operations&subtab=cost-matrix';
-                                                    }
-                                                }}
-                                                style={{
-                                                    backgroundColor: '#DC2626',
-                                                    color: '#FFFFFF',
-                                                    border: 'none',
-                                                    padding: '0.4rem 0.9rem',
-                                                    borderRadius: '7px',
-                                                    fontSize: '0.76rem',
-                                                    fontWeight: '800',
-                                                    cursor: 'pointer',
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '5px'
-                                                }}
-                                            >
-                                                Recotizar en Matriz <ExternalLink size={12} />
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        )}
-
-                        {/* 3. CENTINELA PREPONDERANTE: REMISIONES DESPACHADAS EN $0 (SIN PRECIO) */}
+                        {/* 2. CENTINELA PREPONDERANTE: REMISIONES DESPACHADAS EN $0 (SIN PRECIO) */}
                         <div
                             style={{ position: 'relative' }}
                             onMouseEnter={() => { if (!loading) setHoveredSentinel('unpriced'); }}
@@ -2332,24 +2202,34 @@ export default function CommercialUnifiedDashboard({
                                 <Clock size={11} /> Sin Facturar: <strong>{formatCompactMoney(kpis.unbilledSales)}</strong>
                             </Link>
                         </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: THEME.colors.textSecondary }}>
-                            <span title={`Institucional: ${formatMoney(kpis.b2bSales)} • Hogar: ${formatMoney(kpis.b2cSales)}`}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.68rem', color: THEME.colors.textSecondary, gap: '6px', flexWrap: 'wrap' }}>
+                            <span title={`Institucional: ${formatMoney(kpis.b2bSales)} • Hogar: ${formatMoney(kpis.b2cSales)}${timeRange !== 'all' ? ' • Según fecha de entrega ≤ hoy (Bogotá)' : ''}`}>
                                 B2B: <strong>{formatCompactMoney(kpis.b2bSales)}</strong> &bull; Hogar: <strong>{formatCompactMoney(kpis.b2cSales)}</strong>
                             </span>
-                            {kpis.unbilledDeliveredSales > 0 && (
-                                <span style={{ color: '#B45309', fontWeight: '700' }} title="Entregado físicamente al cliente, pendiente de corte contable">
-                                    Entregado: <strong>{formatCompactMoney(kpis.unbilledDeliveredSales)}</strong>
-                                </span>
-                            )}
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                {kpis.approvedCreditNotesAmount > 0 && (
+                                    <span
+                                        style={{ color: '#DC2626', fontWeight: '800' }}
+                                        title={`${kpis.approvedCreditNotesCount} NC aprobadas asociadas a pedidos del periodo (${formatMoney(kpis.approvedCreditNotesAmount)})`}
+                                    >
+                                        NC Aprobadas: <strong>-{formatCompactMoney(kpis.approvedCreditNotesAmount)}</strong>
+                                    </span>
+                                )}
+                                {kpis.unbilledDeliveredSales > 0 && (
+                                    <span style={{ color: '#B45309', fontWeight: '700' }} title="Entregado físicamente al cliente, pendiente de corte contable">
+                                        Entregado: <strong>{formatCompactMoney(kpis.unbilledDeliveredSales)}</strong>
+                                    </span>
+                                )}
+                            </div>
                         </div>
                     </div>
                 </div>
-                {/* CARD 2: MARGEN BRUTO PONDERADO */}
+                {/* CARD 2: MARGEN BRUTO ESTIMADO */}
                 <div style={{ backgroundColor: 'white', padding: '1.15rem 1.25rem', minHeight: '148px', borderRadius: THEME.radius.lg, border: `1px solid ${THEME.colors.border}`, boxShadow: THEME.shadow.sm, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                         <div>
                             <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                Margen Bruto Ponderado
+                                Margen Bruto Estimado
                             </span>
                             <div style={{ fontSize: '1.75rem', fontWeight: '900', color: kpis.weightedMargin === null ? '#64748B' : kpis.weightedMargin >= 20 ? THEME.colors.primary : '#D97706', margin: '0.35rem 0 0 0', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
                                 {loading ? '...' : kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—'}
@@ -2361,8 +2241,11 @@ export default function CommercialUnifiedDashboard({
                     </div>
                     
                     <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
-                        <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                            Sobre Precio Venta Real
+                        <span
+                            style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}
+                            title="Calculado usando el costo vigente en matriz comercial o última compra registrada sobre los ítems con costo > 0"
+                        >
+                            Costo vigente &bull; {kpis.costCoveragePct}% costeado
                         </span>
                         <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', fontWeight: '800', padding: '2px 8px', borderRadius: '12px', fontSize: '0.7rem' }}>
                             Meta: &gt;20%
@@ -2378,7 +2261,7 @@ export default function CommercialUnifiedDashboard({
                                 Volumen Movilizado
                             </span>
                             <div
-                                title={`${formatNumber(kpis.totalVolumeKg, 1)} Kg exactos`}
+                                title={`${formatNumber(kpis.totalVolumeKg, 1)} Kg reales${kpis.nonWeightUnits > 0 ? ` (+ ${formatNumber(kpis.nonWeightUnits, 0)} unidades sin peso definido)` : ''}`}
                                 style={{
                                     display: 'flex',
                                     alignItems: 'baseline',
@@ -2389,10 +2272,16 @@ export default function CommercialUnifiedDashboard({
                                 }}
                             >
                                 <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em' }}>
-                                    {loading ? '...' : formatHeroVolume(kpis.totalVolumeKg).val}
+                                    {loading
+                                        ? '...'
+                                        : kpis.totalVolumeKg === 0 && kpis.nonWeightUnits > 0
+                                            ? formatNumber(kpis.nonWeightUnits, 0)
+                                            : formatHeroVolume(kpis.totalVolumeKg).val}
                                 </span>
                                 <span style={{ fontSize: '0.88rem', fontWeight: '800', color: '#64748B' }}>
-                                    {formatHeroVolume(kpis.totalVolumeKg).unit}
+                                    {kpis.totalVolumeKg === 0 && kpis.nonWeightUnits > 0
+                                        ? 'unds'
+                                        : formatHeroVolume(kpis.totalVolumeKg).unit}
                                 </span>
                             </div>
                         </div>
@@ -2401,9 +2290,10 @@ export default function CommercialUnifiedDashboard({
                         </div>
                     </div>
                     
-                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
+                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', gap: '6px' }}>
                         <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                            {kpis.totalOrdersCount} pedidos cerrados
+                            {kpis.totalOrdersCount} pedidos activos
+                            {kpis.totalVolumeKg > 0 && kpis.nonWeightUnits > 0 ? ` · +${formatNumber(kpis.nonWeightUnits, 0)} unds` : ''}
                         </span>
                         <span title={`${kpis.volumeGrowthPct}% vs periodo anterior`} style={{ fontWeight: '800', color: kpis.volumeGrowthPct >= 0 ? '#10B981' : '#EF4444', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap' }}>
                             {kpis.volumeGrowthPct >= 0 ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
@@ -2412,19 +2302,19 @@ export default function CommercialUnifiedDashboard({
                     </div>
                 </div>
 
-                {/* CARD 4: CLIENTES ACTIVOS VS BASE */}
+                {/* CARD 4: COMPRADORES DEL PERIODO VS CARTERA HABILITADA */}
                 <div style={{ backgroundColor: 'white', padding: '1.15rem 1.25rem', minHeight: '148px', borderRadius: THEME.radius.lg, border: `1px solid ${THEME.colors.border}`, boxShadow: THEME.shadow.sm, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                         <div style={{ flex: 1, minWidth: 0, paddingRight: '8px' }}>
                             <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                Clientes Activos
+                                Compradores del Periodo
                             </span>
                             <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', margin: '0.35rem 0 0 0', flexWrap: 'nowrap' }}>
                                 <span style={{ fontSize: '1.75rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                                    {loading ? '...' : kpis.activeClientsCount}
+                                    {loading ? '...' : kpis.portfolioBuyersCount}
                                 </span>
                                 <span style={{ fontSize: '0.85rem', fontWeight: '800', color: '#64748B', whiteSpace: 'nowrap' }}>
-                                    compradores
+                                    en cartera
                                 </span>
                             </div>
                         </div>
@@ -2433,9 +2323,14 @@ export default function CommercialUnifiedDashboard({
                         </div>
                     </div>
                     
-                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem' }}>
+                    <div style={{ marginTop: '0.75rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', gap: '6px' }}>
                         <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                            De {kpis.totalClientsCount} clientes activos
+                            De {kpis.totalClientsCount} habilitados
+                            {kpis.externalBuyersCount > 0 ? (
+                                <span title="Compradores fuera de cartera activa (perfiles inactivos o internos)">
+                                    {` · +${kpis.externalBuyersCount} otros`}
+                                </span>
+                            ) : null}
                         </span>
                         <span style={{ color: '#7C3AED', fontWeight: '800' }}>
                             {kpis.activePortfolioPenetrationPct}% Penetración
@@ -2491,10 +2386,10 @@ export default function CommercialUnifiedDashboard({
                     <div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '0.78rem' }}>
                             <span style={{ fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <BarChart2 size={15} color={THEME.colors.primary} /> Mix de Facturación Bruta: <strong>{formatMoney(kpis.totalSales)}</strong>
+                                <BarChart2 size={15} color={THEME.colors.primary} /> Mix de Venta Bruta Total: <strong>{formatMoney(kpis.totalSales)}</strong>
                             </span>
                             <span style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
-                                Proporción sobre total facturado
+                                Facturado + Pendiente de corte
                             </span>
                         </div>
                         <div style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
@@ -2519,10 +2414,10 @@ export default function CommercialUnifiedDashboard({
                     <div>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '0.78rem' }}>
                             <span style={{ fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <DollarSign size={15} color="#059669" /> Mix de Utilidad Bruta (Ganancia Real): <strong>{formatMoney(channelMixData.reduce((s, c) => s + c.grossProfit, 0))}</strong>
+                                <DollarSign size={15} color="#059669" /> Mix de Utilidad Bruta Estimada (Costo Vigente): <strong>{formatMoney(channelMixData.reduce((s, c) => s + c.grossProfit, 0))}</strong>
                             </span>
                             <span style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
-                                Proporción sobre utilidad acumulada
+                                Sobre {kpis.costCoveragePct}% costeado
                             </span>
                         </div>
                         <div style={{ width: '100%', height: '14px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex' }}>
@@ -2633,7 +2528,7 @@ export default function CommercialUnifiedDashboard({
                             {/* Margen del Canal */}
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.85rem', paddingTop: '0.65rem', borderTop: '1px solid #F1F5F9', fontSize: '0.75rem' }}>
                                 <span style={{ color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                                    Margen Ponderado:
+                                    Margen Estimado{ch.costCoveragePct < 99.5 ? ` (${ch.costCoveragePct}% costeado)` : ''}:
                                 </span>
                                 <span style={{
                                     fontWeight: '900',
@@ -2900,7 +2795,7 @@ export default function CommercialUnifiedDashboard({
                                 [
                                     { id: 'all', label: `Todas (${alertsList.length})` },
                                     { id: 'critical', label: `Críticas (${criticalAlertsCount})` },
-                                    { id: 'costs', label: `Costos Vencidos (${costAlertStats.expiredCount})` },
+                                    { id: 'costs', label: `Catálogo Total SLA (${costAlertStats.expiredCount})` },
                                     { id: 'quotes', label: 'Cotizaciones / Acuerdos' },
                                     { id: 'leads', label: 'Riesgo de Fuga' }
                                 ] as const
