@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Scale, X, CheckCircle2, RefreshCw, Info } from 'lucide-react';
+import { Scale, X, CheckCircle2, RefreshCw, Info, Eye } from 'lucide-react';
 import { getBogotaDateString } from '@/lib/dateUtils';
 
 interface OverweightItemRow {
@@ -65,13 +65,15 @@ interface OverweightBillingArbitrationModalProps {
     onClose: () => void;
     selectedDate?: string;
     onUpdated?: () => void;
+    canEdit?: boolean;
 }
 
 export default function OverweightBillingArbitrationModal({
     isOpen,
     onClose,
     selectedDate,
-    onUpdated
+    onUpdated,
+    canEdit = true
 }: OverweightBillingArbitrationModalProps) {
     const [loading, setLoading] = useState(false);
     const [savingId, setSavingId] = useState<string | null>(null);
@@ -204,7 +206,7 @@ export default function OverweightBillingArbitrationModal({
                     }
                 });
 
-                if (autoAbsorbCandidates.length > 0) {
+                if (canEdit && autoAbsorbCandidates.length > 0) {
                     const { data: warehouseData, error: whErr } = await supabase
                         .from('warehouses')
                         .select('id')
@@ -248,7 +250,7 @@ export default function OverweightBillingArbitrationModal({
                         blockingItems = candidateItems;
                     }
                 } else {
-                    blockingItems = remainingItems;
+                    blockingItems = canEdit ? remainingItems : candidateItems;
                 }
             }
 
@@ -259,13 +261,14 @@ export default function OverweightBillingArbitrationModal({
         } finally {
             setLoading(false);
         }
-    }, [isOpen, dateFilter, additionalRefType, wasteRefType]);
+    }, [isOpen, dateFilter, additionalRefType, wasteRefType, canEdit]);
 
     useEffect(() => {
         if (isOpen) fetchOverweightItems();
     }, [isOpen, fetchOverweightItems]);
 
     const handleToggleDecision = async (row: OverweightItemRow, charge: boolean) => {
+        if (!canEdit) return;
         setSavingId(row.orderItemId);
         try {
             const updatedOptions = {
@@ -605,42 +608,48 @@ export default function OverweightBillingArbitrationModal({
                                                 </div>
                                             </td>
                                             <td style={{ padding: '0.75rem', textAlign: 'center' }}>
-                                                <div style={{ display: 'inline-flex', gap: '6px' }}>
-                                                    <button
-                                                        type="button"
-                                                        disabled={isSaving}
-                                                        onClick={() => handleToggleDecision(r, true)}
-                                                        style={{
-                                                            padding: '0.4rem 0.75rem',
-                                                            borderRadius: '8px',
-                                                            border: r.chargeOverweight ? '1.5px solid #7E22CE' : '1px solid #CBD5E1',
-                                                            backgroundColor: r.chargeOverweight ? '#F3E8FF' : '#FFFFFF',
-                                                            color: r.chargeOverweight ? '#6B21A8' : '#64748B',
-                                                            fontWeight: 800,
-                                                            fontSize: '0.74rem',
-                                                            cursor: isSaving ? 'wait' : 'pointer'
-                                                        }}
-                                                    >
-                                                        SÍ COBRAR → Col M
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={isSaving}
-                                                        onClick={() => handleToggleDecision(r, false)}
-                                                        style={{
-                                                            padding: '0.4rem 0.75rem',
-                                                            borderRadius: '8px',
-                                                            border: !r.chargeOverweight ? '1.5px solid #D97706' : '1px solid #CBD5E1',
-                                                            backgroundColor: !r.chargeOverweight ? '#FEF3C7' : '#FFFFFF',
-                                                            color: !r.chargeOverweight ? '#92400E' : '#64748B',
-                                                            fontWeight: 800,
-                                                            fontSize: '0.74rem',
-                                                            cursor: isSaving ? 'wait' : 'pointer'
-                                                        }}
-                                                    >
-                                                        NO COBRAR → Col P
-                                                    </button>
-                                                </div>
+                                                {canEdit ? (
+                                                    <div style={{ display: 'inline-flex', gap: '6px' }}>
+                                                        <button
+                                                            type="button"
+                                                            disabled={isSaving}
+                                                            onClick={() => handleToggleDecision(r, true)}
+                                                            style={{
+                                                                padding: '0.4rem 0.75rem',
+                                                                borderRadius: '8px',
+                                                                border: r.chargeOverweight ? '1.5px solid #7E22CE' : '1px solid #CBD5E1',
+                                                                backgroundColor: r.chargeOverweight ? '#F3E8FF' : '#FFFFFF',
+                                                                color: r.chargeOverweight ? '#6B21A8' : '#64748B',
+                                                                fontWeight: 800,
+                                                                fontSize: '0.74rem',
+                                                                cursor: isSaving ? 'wait' : 'pointer'
+                                                            }}
+                                                        >
+                                                            SÍ COBRAR → Col M
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={isSaving}
+                                                            onClick={() => handleToggleDecision(r, false)}
+                                                            style={{
+                                                                padding: '0.4rem 0.75rem',
+                                                                borderRadius: '8px',
+                                                                border: !r.chargeOverweight ? '1.5px solid #D97706' : '1px solid #CBD5E1',
+                                                                backgroundColor: !r.chargeOverweight ? '#FEF3C7' : '#FFFFFF',
+                                                                color: !r.chargeOverweight ? '#92400E' : '#64748B',
+                                                                fontWeight: 800,
+                                                                fontSize: '0.74rem',
+                                                                cursor: isSaving ? 'wait' : 'pointer'
+                                                            }}
+                                                        >
+                                                            NO COBRAR → Col P
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 10px', borderRadius: '999px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', color: '#475569', fontSize: '0.72rem', fontWeight: 700 }}>
+                                                        <Eye size={12} /> {r.chargeOverweight ? 'SÍ COBRAR (Solo consulta)' : 'NO COBRAR (Solo consulta)'}
+                                                    </span>
+                                                )}
                                             </td>
                                         </tr>
                                     );

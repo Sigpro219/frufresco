@@ -8,6 +8,7 @@ import { supabase } from '@/lib/supabase';
 import { logError } from '@/lib/errorUtils';
 import { Home, Settings, Package, ShoppingCart, User, LogOut, ChevronDown, Building2, ClipboardList, Truck, DollarSign, ShoppingBag, Briefcase, Users, Archive, Brain, Factory, Menu, X as XIcon, MessageSquare, ShieldCheck, Layers, CheckCircle2, Printer, CalendarDays, Wallet } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
+import { resolveEffectiveNavItems } from '@/lib/audit/effectiveNav';
 import { config } from '@/lib/config';
 import { SYNC_METADATA } from '@/lib/sync-status';
 import { translations, Locale } from '@/lib/translations';
@@ -191,35 +192,36 @@ export default function Navbar() {
         };
     }, [operationsOpen]);
 
+    const effectiveNavIds = new Set(
+        resolveEffectiveNavItems(profile, roles).map((item) => item.id)
+    );
+
     const hasPermission = (moduleKey: string) => {
+        if (moduleKey === 'hr') return effectiveNavIds.has('admin.hr');
+        if (moduleKey === 'commercial') return effectiveNavIds.has('admin.commercial');
+        if (moduleKey === 'transport') return effectiveNavIds.has('admin.transport');
+        if (moduleKey === 'inventory') return effectiveNavIds.has('admin.commercial.inventory');
+        if (moduleKey === 'orders') return effectiveNavIds.has('admin.orders');
+        if (moduleKey === 'billing') return effectiveNavIds.has('admin.commercial.billing');
+        if (moduleKey === 'portfolio') return effectiveNavIds.has('admin.commercial.portfolio');
+        if (moduleKey === 'procurement') return effectiveNavIds.has('admin.procurement');
+        if (moduleKey === 'customer_service') return effectiveNavIds.has('admin.customer-service');
+        if (moduleKey === 'ops') {
+            return Array.from(effectiveNavIds).some((id) => id.startsWith('ops.'));
+        }
         // Map legacy short keys checked in Navbar to tree-editor full keys
         let key = moduleKey;
-        if (moduleKey === 'hr') {
-            return (
-                checkUserPermission(profile, 'admin.hr.manager', roles) ||
-                checkUserPermission(profile, 'admin.hr.assistant', roles) ||
-                checkUserPermission(profile, 'admin.hr.auditor', roles)
-            );
-        }
         if (moduleKey === 'dashboard') key = 'admin.dashboard';
-        else if (moduleKey === 'commercial') key = 'admin.commercial';
-        else if (moduleKey === 'transport') key = 'admin.transport';
-        else if (moduleKey === 'inventory') key = 'admin.commercial.inventory';
         else if (moduleKey === 'maintenance') key = 'admin.transport.maintenance';
         else if (moduleKey === 'command_center') key = 'admin.dashboard';
-        else if (moduleKey === 'orders') key = 'admin.orders';
         else if (moduleKey === 'products.catalog') key = 'admin.products.catalog';
         else if (moduleKey === 'products.master') key = 'admin.products.master';
-        else if (moduleKey === 'ops') key = 'ops';
-        else if (moduleKey === 'billing') key = 'admin.commercial.billing';
-        else if (moduleKey === 'procurement') key = 'admin.procurement';
-        else if (moduleKey === 'customer_service') key = 'admin.customer-service';
 
         return checkUserPermission(profile, key, roles);
     };
 
     const shouldShowOperations = () => {
-        const modules = ['hr', 'inventory', 'commercial', 'transport', 'maintenance', 'command_center', 'orders', 'products.catalog', 'products.master', 'ops', 'billing', 'procurement', 'customer_service'];
+        const modules = ['hr', 'inventory', 'commercial', 'transport', 'maintenance', 'command_center', 'orders', 'products.catalog', 'products.master', 'ops', 'billing', 'portfolio', 'procurement', 'customer_service'];
         return modules.some(m => hasPermission(m));
     };
 
@@ -634,6 +636,15 @@ export default function Navbar() {
                                                             onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#F8FAFC'}
                                                             onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}>
                                                             <DollarSign size={15} strokeWidth={1.5} style={dropdownIconStyle} /> {t.navBilling}
+                                                        </Link>
+                                                    )}
+                                                    {hasPermission('portfolio') && (
+                                                        <Link href="/admin/commercial/portfolio"
+                                                            onClick={() => setOperationsOpen(false)}
+                                                            style={dropdownLinkStyle}
+                                                            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#F8FAFC'}
+                                                            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}>
+                                                            <Wallet size={15} strokeWidth={1.5} style={dropdownIconStyle} /> {t.navPortfolio}
                                                         </Link>
                                                     )}
                                                     {hasPermission('commercial') && (
@@ -1244,11 +1255,18 @@ export default function Navbar() {
                                     <Truck size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navTransport}
                                 </Link>
                             )}
+                            {hasPermission('billing') && (
+                                <Link href="/admin/commercial/billing" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
+                                    <DollarSign size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navBilling}
+                                </Link>
+                            )}
+                            {hasPermission('portfolio') && (
+                                <Link href="/admin/commercial/portfolio" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
+                                    <Wallet size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navPortfolio}
+                                </Link>
+                            )}
                             {hasPermission('commercial') && (
                                 <>
-                                    <Link href="/admin/commercial/billing" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
-                                        <DollarSign size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navBilling}
-                                    </Link>
                                     <Link href="/admin/procurement" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
                                         <ShoppingBag size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navProcurement}
                                     </Link>

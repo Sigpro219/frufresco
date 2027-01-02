@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
-import { checkUserPermission, type RoleConfigLike } from '@/lib/auth/permissionUtils';
+import { hasBillingApiPermission } from '@/lib/billing/billingPaymentsService';
 
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
@@ -15,55 +15,23 @@ function getSupabaseAdmin(): SupabaseClient {
     return createClient(url, key);
 }
 
-async function authorizeBillingConfig(req: Request, supabaseAdmin: SupabaseClient) {
+async function authorizeBillingConfig(
+    req: Request,
+    supabaseAdmin: SupabaseClient,
+    requiredKey: 'admin.commercial.billing.config.view' | 'admin.commercial.billing.config.edit'
+) {
     const auth = await verifyStaffBearer(req, supabaseAdmin);
     if (auth.ok === false) {
         return { ok: false as const, status: auth.status, error: auth.error };
     }
 
-    const [{ data: profileRow }, { data: rolesSetting }] = await Promise.all([
-        supabaseAdmin
-            .from('profiles')
-            .select('role, custom_permissions')
-            .eq('id', auth.userId)
-            .maybeSingle(),
-        supabaseAdmin
-            .from('app_settings')
-            .select('value')
-            .eq('key', 'system_roles')
-            .maybeSingle(),
-    ]);
-
-    let rolesConfig: RoleConfigLike[] = [];
-    if (rolesSetting?.value) {
-        try {
-            const parsed = typeof rolesSetting.value === 'string'
-                ? JSON.parse(rolesSetting.value)
-                : rolesSetting.value;
-            if (Array.isArray(parsed)) rolesConfig = parsed;
-        } catch {
-            rolesConfig = [];
-        }
-    }
-
-    const permProfile = {
-        role: profileRow?.role || auth.role,
-        custom_permissions: Array.isArray(profileRow?.custom_permissions) ? profileRow.custom_permissions : [],
-    };
-
-    const allowed =
-        permProfile.role === 'admin' ||
-        permProfile.role === 'sys_admin' ||
-        checkUserPermission(permProfile, 'admin.commercial.billing.config', rolesConfig) ||
-        checkUserPermission(permProfile, 'admin.commercial.billing', rolesConfig) ||
-        checkUserPermission(permProfile, 'admin.commercial', rolesConfig) ||
-        checkUserPermission(permProfile, 'billing_config_access', rolesConfig);
+    const allowed = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [requiredKey]);
 
     if (!allowed) {
         return {
             ok: false as const,
             status: 403 as const,
-            error: 'No tienes permisos para sincronizar consecutivos de facturación.',
+            error: `Acceso denegado: requiere permiso ${requiredKey}`,
         };
     }
 
@@ -174,7 +142,7 @@ async function loadSequenceSnapshot(supabaseAdmin: SupabaseClient) {
 export async function GET(req: Request) {
     try {
         const supabaseAdmin = getSupabaseAdmin();
-        const gate = await authorizeBillingConfig(req, supabaseAdmin);
+        const gate = await authorizeBillingConfig(req, supabaseAdmin, 'admin.commercial.billing.config.view');
         if (!gate.ok) {
             return NextResponse.json({ error: gate.error }, { status: gate.status });
         }
@@ -193,7 +161,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
     try {
         const supabaseAdmin = getSupabaseAdmin();
-        const gate = await authorizeBillingConfig(req, supabaseAdmin);
+        const gate = await authorizeBillingConfig(req, supabaseAdmin, 'admin.commercial.billing.config.edit');
         if (!gate.ok) {
             return NextResponse.json({ error: gate.error }, { status: gate.status });
         }

@@ -72,6 +72,7 @@ interface OpenInvoiceItem {
 
 interface PortfolioSubmoduleProps {
     onPaymentChanged?: () => void;
+    canEdit?: boolean;
 }
 
 const DEFAULT_AGING: PortfolioAgingSummary = {
@@ -105,7 +106,7 @@ const TH_STYLE: React.CSSProperties = {
     whiteSpace: 'nowrap',
 };
 
-export default function PortfolioSubmodule({ onPaymentChanged }: PortfolioSubmoduleProps) {
+export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }: PortfolioSubmoduleProps) {
     const [loading, setLoading] = useState(true);
     const [errorBanner, setErrorBanner] = useState<string | null>(null);
     const [successBanner, setSuccessBanner] = useState<string | null>(null);
@@ -774,26 +775,28 @@ export default function PortfolioSubmodule({ onPaymentChanged }: PortfolioSubmod
                         {showKpis ? 'Ocultar KPIs' : 'Ver KPIs'}
                     </button>
 
-                    <button
-                        type="button"
-                        onClick={() => setImportOpen(true)}
-                        style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            backgroundColor: '#FFFFFF',
-                            padding: '6px 10px',
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            color: '#0F172A',
-                            whiteSpace: 'nowrap',
-                        }}
-                    >
-                        <FileSpreadsheet size={14} color="#0D7A57" />
-                        Cruce World Office
-                    </button>
+                    {canEdit && (
+                        <button
+                            type="button"
+                            onClick={() => setImportOpen(true)}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                padding: '6px 10px',
+                                fontSize: '0.75rem',
+                                fontWeight: 700,
+                                color: '#0F172A',
+                                whiteSpace: 'nowrap',
+                            }}
+                        >
+                            <FileSpreadsheet size={14} color="#0D7A57" />
+                            Cruce World Office
+                        </button>
+                    )}
 
                     {viewLevel === 'payments' && (
                         <button
@@ -898,26 +901,28 @@ export default function PortfolioSubmodule({ onPaymentChanged }: PortfolioSubmod
                                         </td>
                                         <td style={{ padding: '10px 14px', textAlign: 'right' }}>
                                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => openPayModal(c)}
-                                                    style={{
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px',
-                                                        borderRadius: '7px',
-                                                        border: '1px solid #0A5F43',
-                                                        backgroundColor: '#0D7A57',
-                                                        padding: '5px 10px',
-                                                        fontSize: '0.72rem',
-                                                        fontWeight: 800,
-                                                        color: '#FFFFFF',
-                                                        whiteSpace: 'nowrap',
-                                                    }}
-                                                >
-                                                    <Plus size={13} />
-                                                    Registrar Recaudo
-                                                </button>
+                                                {canEdit && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openPayModal(c)}
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '4px',
+                                                            borderRadius: '7px',
+                                                            border: '1px solid #0A5F43',
+                                                            backgroundColor: '#0D7A57',
+                                                            padding: '5px 10px',
+                                                            fontSize: '0.72rem',
+                                                            fontWeight: 800,
+                                                            color: '#FFFFFF',
+                                                            whiteSpace: 'nowrap',
+                                                        }}
+                                                    >
+                                                        <Plus size={13} />
+                                                        Registrar Recaudo
+                                                    </button>
+                                                )}
                                                 <button
                                                     type="button"
                                                     onClick={() => handlePrintClientStatement(c)}
@@ -1136,7 +1141,7 @@ export default function PortfolioSubmodule({ onPaymentChanged }: PortfolioSubmod
                                         </span>
                                     </td>
                                     <td style={{ padding: '10px 14px', textAlign: 'right' }}>
-                                        {p.status === 'posted' && (
+                                        {canEdit && p.status === 'posted' && (
                                             <button
                                                 type="button"
                                                 onClick={() => handleVoidPayment(p.id)}

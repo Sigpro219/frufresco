@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: auth.error }, { status: auth.status });
         }
         const canLiquidate = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.invoicing',
+            'admin.commercial.billing.invoicing.operations.edit',
             'admin.commercial.agreements',
             'admin.commercial.cost-matrix',
         ]);

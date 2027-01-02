@@ -49,11 +49,10 @@ import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { GalleryOmnibox, matchesUniversalSearch } from '@/components/common/GalleryOmnibox';
 import { canCreateHistoricalBillingOrder } from '@/lib/billing/historicalBillingAuth';
 import { HistoricalBillingOrderModal } from '@/components/admin/billing/HistoricalBillingOrderModal';
-
-const PortfolioSubmodule = dynamic(
-    () => import('@/components/admin/billing/PortfolioSubmodule'),
-    { ssr: false }
-);
+import {
+    BILLING_SUBPROCESS_KEYS,
+    checkBillingPermission,
+} from '@/lib/billing/billingPermissions';
 import {
     indexInvoiceAdjustmentAlerts,
     type InvoiceAdjustmentAlertSummary,
@@ -779,7 +778,7 @@ export default function BillingDashboard() {
     const [pendingOrders, setPendingOrders] = useState<any[]>([]);
     const [parentProfilesMap, setParentProfilesMap] = useState<Map<string, any>>(new Map());
     const [loading, setLoading] = useState(true);
-    const [activeTab, setActiveTab] = useState<'invoicing' | 'cadena_radian' | 'portfolio' | 'configuration'>('invoicing');
+    const [activeTab, setActiveTab] = useState<'invoicing' | 'cadena_radian' | 'configuration'>('invoicing');
     const [subTab, setSubTab] = useState<'pending' | 'batch_accumulated' | 'cuts' | 'returns'>('pending');
     useEffect(() => {
         setSelectedOrderIds([]);
@@ -921,9 +920,15 @@ export default function BillingDashboard() {
     const [showHistoricalModal, setShowHistoricalModal] = useState(false);
     const [roles, setRoles] = useState<any[]>([]);
     const [permissionsLoaded, setPermissionsLoaded] = useState(false);
-    const [hasInvoicingAccess, setHasInvoicingAccess] = useState(false);
-    const [hasPortfolioAccess, setHasPortfolioAccess] = useState(false);
-    const [hasConfigAccess, setHasConfigAccess] = useState(false);
+    const [canViewOperations, setCanViewOperations] = useState(false);
+    const [canEditOperations, setCanEditOperations] = useState(false);
+    const [canViewRadian, setCanViewRadian] = useState(false);
+    const [canEditRadian, setCanEditRadian] = useState(false);
+    const [canViewOverweight, setCanViewOverweight] = useState(false);
+    const [canEditOverweight, setCanEditOverweight] = useState(false);
+    const [canViewConfig, setCanViewConfig] = useState(false);
+    const [canEditConfig, setCanEditConfig] = useState(false);
+    const [canAssignOffAgreementCommercial, setCanAssignOffAgreementCommercial] = useState(false);
 
     useEffect(() => {
         const loadRolesAndCheckPerms = async () => {
@@ -944,36 +949,40 @@ export default function BillingDashboard() {
                     }
                 }
 
-                // Jerarquía canónica de permisos (PermissionTreeEditor & Roles)
-                const canInvoicing = 
-                    checkUserPermission(profile, 'admin.commercial.billing.invoicing', parsedRoles) ||
-                    checkUserPermission(profile, 'admin.commercial.billing', parsedRoles) ||
-                    checkUserPermission(profile, 'admin.commercial', parsedRoles) ||
-                    checkUserPermission(profile, 'billing_invoicing_access', parsedRoles) ||
-                    checkUserPermission(profile, 'billing', parsedRoles);
+                const vOps = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.operations}.view`, parsedRoles);
+                const eOps = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.operations}.edit`, parsedRoles);
+                const vRad = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.radian}.view`, parsedRoles);
+                const eRad = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.radian}.edit`, parsedRoles);
+                const vOw = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.overweight}.view`, parsedRoles);
+                const eOw = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.overweight}.edit`, parsedRoles);
+                const vCfg = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.config}.view`, parsedRoles);
+                const eCfg = checkBillingPermission(profile, `${BILLING_SUBPROCESS_KEYS.config}.edit`, parsedRoles);
 
-                const canPortfolio = 
-                    checkUserPermission(profile, 'admin.commercial.billing.portfolio', parsedRoles) ||
-                    checkUserPermission(profile, 'admin.commercial.billing', parsedRoles) ||
-                    checkUserPermission(profile, 'admin.commercial', parsedRoles) ||
-                    checkUserPermission(profile, 'billing_portfolio_access', parsedRoles) ||
-                    checkUserPermission(profile, 'billing', parsedRoles);
+                const isAssignPriceParam =
+                    typeof window !== 'undefined' &&
+                    new URLSearchParams(window.location.search).get('assign_price') === '1';
+                const canCommercialAssign =
+                    isAssignPriceParam &&
+                    (checkUserPermission(profile, 'admin.commercial.agreements', parsedRoles) ||
+                        checkUserPermission(profile, 'admin.commercial.cost-matrix', parsedRoles));
 
-                const canConfig = 
-                    checkUserPermission(profile, 'admin.commercial.billing.config', parsedRoles) ||
-                    checkUserPermission(profile, 'admin.commercial.billing', parsedRoles) ||
-                    checkUserPermission(profile, 'admin.commercial', parsedRoles) ||
-                    checkUserPermission(profile, 'billing_config_access', parsedRoles);
+                setCanViewOperations(vOps);
+                setCanEditOperations(eOps);
+                setCanViewRadian(vRad);
+                setCanEditRadian(eRad);
+                setCanViewOverweight(vOw);
+                setCanEditOverweight(eOw);
+                setCanViewConfig(vCfg);
+                setCanEditConfig(eCfg);
+                setCanAssignOffAgreementCommercial(canCommercialAssign);
 
-                setHasInvoicingAccess(canInvoicing);
-                setHasPortfolioAccess(canPortfolio);
-                setHasConfigAccess(canConfig);
-
-                if (!canInvoicing) {
-                    if (canPortfolio) {
-                        setActiveTab('portfolio');
-                    } else if (canConfig) {
+                if (!vOps && !canCommercialAssign) {
+                    if (vRad) {
+                        setActiveTab('cadena_radian');
+                    } else if (vCfg) {
                         setActiveTab('configuration');
+                    } else if (vOw) {
+                        setIsOverweightModalOpen(true);
                     }
                 }
             } catch (e) {
@@ -1032,8 +1041,6 @@ export default function BillingDashboard() {
     // Escenario 302: Integración Contable World Office Desktop
     const [woClassification, setWoClassification] = useState('');
     const [woWarehouse, setWoWarehouse] = useState('Principal');
-    const [creditGuardMode, setCreditGuardMode] = useState<'alert' | 'block'>('alert');
-    const [portfolioViewMode, setPortfolioViewMode] = useState<'ledger' | 'invoices'>('ledger');
 
     // Cut Preview Modal State
     const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
@@ -1389,268 +1396,11 @@ export default function BillingDashboard() {
         }
     };
 
-    // Portfolio Subtab (Invoices vs Dossiers)
-    const [portfolioSubTab, setPortfolioSubTab] = useState<'invoices' | 'dossiers'>('invoices');
-    const [portfolioStatusFilter, setPortfolioStatusFilter] = useState<'all' | 'al_dia' | 'vencido_1_15' | 'vencido_16_30' | 'vencido_30_mas' | 'paid'>('all');
-    const [dossierStatusFilter, setDossierStatusFilter] = useState<'all' | 'aprobado' | 'radicado' | 'pendiente'>('all');
-    const [b2bClients, setB2bClients] = useState<any[]>([]);
-    const [dossiersDataMap, setDossiersDataMap] = useState<Record<string, any>>({});
-    const [dossiersSearchTerm, setDossiersSearchTerm] = useState('');
-    const [selectedB2bClient, setSelectedB2bClient] = useState<any>(null);
-    const [isDossierModalOpen, setIsDossierModalOpen] = useState(false);
-    const [isSavingDossier, setIsSavingDossier] = useState(false);
-    const [activeDossierSection, setActiveDossierSection] = useState<'general' | 'contacts' | 'financial' | 'references' | 'negociacion' | 'codeudores'>('general');
-    const [isRegisteringNewClient, setIsRegisteringNewClient] = useState(false);
-    const [selectedB2bClientAssocId, setSelectedB2bClientAssocId] = useState('');
-
-    const initialDossierForm = {
-        profile_id: '',
-        agencia: false,
-        supermercado: false,
-        ciudad: '',
-        cupo_solicitado: 0,
-        plazo_solicitado: 0,
-        fecha_solicitud: getBogotaDateString(),
-        tipo_solicitud: 'creacion',
-        razon_social: '',
-        nombre_comercial: '',
-        nit: '',
-        direccion: '',
-        ciudad_info: '',
-        departamento_info: '',
-        telefono: '',
-        actividad_economica_principal: '',
-        ciiu_principal: '',
-        actividad_economica_secundaria: '',
-        ciiu_secundario: '',
-        rep_legal_nombre: '',
-        rep_legal_identificacion: '',
-        rep_legal_direccion: '',
-        rep_legal_telefono: '',
-        rep_legal_celular: '',
-        rep_legal_email: '',
-        rep_legal_es_pep: false,
-        sucursales_a_crear: ['', '', '', '', '', ''],
-        contactos: [
-            { area: 'Compras/pedidos', nombre: '', telefono: '', celular: '', email: '' },
-            { area: 'Contabilidad/tesoreria', nombre: '', telefono: '', celular: '', email: '' },
-            { area: 'Oficial de Cumplimiento', nombre: '', telefono: '', celular: '', email: '' }
-        ],
-        participacion_accionaria: [
-            { nombre: '', tipo_id: 'CC', numero_id: '', participacion_pct: 0, es_pep: false }
-        ],
-        realiza_operaciones_internacionales: false,
-        operaciones_internacionales_detalle: { transferencias: false, importaciones: false, exportaciones: false, inversiones: false, giros: false, pago_servicio: false, otros: '' },
-        tiene_productos_financieros_internacionales: false,
-        productos_financieros_internacionales_detalle: { productos: [] },
-        tipo_contribuyente: 'persona_juridica',
-        clase_contribuyente: { gran_contribuyente: false, auto_retenedor: false, regimen_comun: false, regimen_simplificado: false, sin_animo_lucro: false, regimen_especial: false, regimen_simple: false, no_contribuyente: false, no_responsable: false },
-        codigo_ica: '',
-        tarifa_ica: '',
-        referencias_comerciales: [
-            { entidad: '', telefono: '', cupo: 0, plazo: 0 },
-            { entidad: '', telefono: '', cupo: 0, plazo: 0 }
-        ],
-        referencias_personales: [
-            { nombre: '', direccion: '', ciudad: '', celular: '' },
-            { nombre: '', direccion: '', ciudad: '', celular: '' }
-        ],
-        condiciones_pago: { forma_pago: 'transferencia', banco: '', tipo_cuenta: 'corriente', numero_cuenta: '', certificacion_bancaria: false },
-        aprobacion_empresa: { cupo_aprobado: 0, plazo_aprobado: 0, fecha_aprobacion: '', aprobado_por: '', observaciones: '' },
-        pagare_firma_deudor: { nombre: '', identificacion: '', direccion: '', barrio: '', celular: '', telefono: '', email: '' },
-        pagare_firma_codeudor: { nombre: '', identificacion: '', direccion: '', barrio: '', celular: '', telefono: '', email: '' },
-    };
-
-    const [dossierForm, setDossierForm] = useState<
-        typeof initialDossierForm & { cupo_aprobado?: number | string | null; plazo_aprobado?: number | string | null }
-    >(initialDossierForm);
-
-    const fetchDossiersData = async () => {
-        try {
-            const { data: clients, error: clientsErr } = await fetchAllRows<any>((from, to) =>
-                supabase
-                    .from('profiles')
-                    .select('id, company_name, razon_social, nit, address, city, department, municipality, phone, contact_name, contact_phone, email, role')
-                    .in('role', ['b2b_client', 'b2b_lead', 'client'])
-                    .order('company_name', { ascending: true })
-                    .order('id', { ascending: true })
-                    .range(from, to)
-            );
-            if (clientsErr) throw clientsErr;
-            setB2bClients(clients || []);
-
-            const { data: dossiers, error: dossiersErr } = await supabase
-                .from('client_credit_dossiers')
-                .select('*');
-
-            if (dossiersErr) throw dossiersErr;
-            const map: Record<string, any> = {};
-            (dossiers || []).forEach(d => {
-                map[d.profile_id] = d;
-            });
-            setDossiersDataMap(map);
-        } catch (e) {
-            console.error('Error fetching dossiers data:', e);
-        }
-    };
-
-    useEffect(() => {
-        if (activeTab === 'portfolio' && portfolioSubTab === 'dossiers') {
-            fetchDossiersData();
-        }
-    }, [activeTab, portfolioSubTab]);
-
     useEffect(() => {
         if (billingDockRef.current) {
             setBillingDockHeight(Math.round(billingDockRef.current.offsetHeight));
         }
-    }, [activeTab, subTab, portfolioSubTab, selectedBillingDate, pendingStatusFilter]);
-
-    const handleOpenDossierModal = (client: any) => {
-        const existing = dossiersDataMap[client.id];
-        if (existing) {
-            setDossierForm({
-                ...initialDossierForm,
-                ...existing,
-                profile_id: client.id,
-                contactos: existing.contactos || initialDossierForm.contactos,
-                participacion_accionaria: existing.participacion_accionaria || initialDossierForm.participacion_accionaria,
-                operaciones_internacionales_detalle: existing.operaciones_internacionales_detalle || initialDossierForm.operaciones_internacionales_detalle,
-                productos_financieros_internacionales_detalle: existing.productos_financieros_internacionales_detalle || initialDossierForm.productos_financieros_internacionales_detalle,
-                clase_contribuyente: existing.clase_contribuyente || initialDossierForm.clase_contribuyente,
-                referencias_comerciales: existing.referencias_comerciales || initialDossierForm.referencias_comerciales,
-                referencias_personales: existing.referencias_personales || initialDossierForm.referencias_personales,
-                condiciones_pago: existing.condiciones_pago || initialDossierForm.condiciones_pago,
-                pagare_firma_deudor: existing.pagare_firma_deudor || { ...initialDossierForm.pagare_firma_deudor, nombre: client.contact_name || '', identificacion: client.nit || '', direccion: client.address || '', celular: client.contact_phone || '', email: client.email || '' },
-                pagare_firma_codeudor: existing.pagare_firma_codeudor || initialDossierForm.pagare_firma_codeudor,
-            });
-        } else {
-            setDossierForm({
-                ...initialDossierForm,
-                profile_id: client.id,
-                razon_social: client.razon_social || client.company_name || '',
-                nombre_comercial: client.company_name || '',
-                nit: client.nit || '',
-                direccion: client.address || '',
-                ciudad: client.city || '',
-                ciudad_info: client.city || '',
-                departamento_info: client.department || '',
-                telefono: client.phone || client.contact_phone || '',
-                rep_legal_nombre: client.contact_name || '',
-                rep_legal_email: client.email || '',
-                rep_legal_celular: client.contact_phone || '',
-                pagare_firma_deudor: {
-                    nombre: client.contact_name || '',
-                    identificacion: client.nit || '',
-                    direccion: client.address || '',
-                    barrio: client.municipality || '',
-                    celular: client.contact_phone || '',
-                    telefono: client.phone || '',
-                    email: client.email || ''
-                }
-            });
-        }
-        
-        setSelectedB2bClient(client);
-        setIsDossierModalOpen(true);
-        setActiveDossierSection('general');
-    };
-
-    const handleCreateNewDossier = () => {
-        setDossierForm({
-            ...initialDossierForm,
-            profile_id: 'new',
-            razon_social: '',
-            nombre_comercial: '',
-            nit: '',
-            direccion: '',
-            ciudad: '',
-            ciudad_info: '',
-            departamento_info: '',
-            telefono: '',
-            rep_legal_nombre: '',
-            rep_legal_email: '',
-            rep_legal_celular: '',
-            pagare_firma_deudor: { nombre: '', identificacion: '', direccion: '', barrio: '', celular: '', telefono: '', email: '' }
-        });
-        setSelectedB2bClient({ id: 'new', company_name: 'Nuevo Cliente', nit: '' });
-        setIsRegisteringNewClient(false);
-        setSelectedB2bClientAssocId('');
-        setIsDossierModalOpen(true);
-        setActiveDossierSection('general');
-    };
-
-    const handleSaveDossier = async () => {
-        setIsSavingDossier(true);
-        try {
-            let targetProfileId = selectedB2bClient.id;
-
-            if (selectedB2bClient.id === 'new') {
-                if (!isRegisteringNewClient) {
-                    if (!selectedB2bClientAssocId) {
-                        showToast({ type: 'warning', message: 'Por favor selecciona un cliente B2B existente.' });
-                        setIsSavingDossier(false);
-                        return;
-                    }
-                    targetProfileId = selectedB2bClientAssocId;
-                } else {
-                    if (!dossierForm.nombre_comercial || !dossierForm.nit) {
-                        showToast({ type: 'warning', message: 'Por favor completa el Nombre Comercial y NIT del nuevo cliente.' });
-                        setIsSavingDossier(false);
-                        return;
-                    }
-                    // Create new profile
-                    const { data: newProfile, error: profileErr } = await supabase
-                        .from('profiles')
-                        .insert([{
-                            role: 'b2b_client',
-                            company_name: dossierForm.nombre_comercial,
-                            razon_social: dossierForm.razon_social || dossierForm.nombre_comercial,
-                            nit: dossierForm.nit,
-                            address: dossierForm.direccion,
-                            city: dossierForm.ciudad_info,
-                            department: dossierForm.departamento_info,
-                            phone: dossierForm.telefono,
-                            contact_name: dossierForm.rep_legal_nombre,
-                            contact_phone: dossierForm.rep_legal_celular,
-                            email: dossierForm.rep_legal_email,
-                            is_active: true
-                        }])
-                        .select('id')
-                        .single();
-                    
-                    if (profileErr) throw profileErr;
-                    if (!newProfile) throw new Error('No se pudo crear el perfil del cliente.');
-                    targetProfileId = newProfile.id;
-                }
-            }
-
-            const { aprobacion_empresa: _ignoredAprobacion, ...cleanDossierForm } = dossierForm;
-            const mappedCupo = Number(cleanDossierForm.cupo_aprobado ?? _ignoredAprobacion?.cupo_aprobado ?? 0);
-            const mappedPlazo = Number(cleanDossierForm.plazo_aprobado ?? _ignoredAprobacion?.plazo_aprobado ?? 0);
-
-            const { error } = await supabase
-                .from('client_credit_dossiers')
-                .upsert({
-                    ...cleanDossierForm,
-                    cupo_aprobado: mappedCupo,
-                    plazo_aprobado: mappedPlazo,
-                    profile_id: targetProfileId,
-                    updated_at: new Date().toISOString()
-                }, { onConflict: 'profile_id' });
-
-            if (error) throw error;
-            
-            showToast({ type: 'success', message: 'Formulario de crédito guardado exitosamente.' });
-            setIsDossierModalOpen(false);
-            fetchDossiersData();
-        } catch (err: any) {
-            console.error('Error saving dossier:', err);
-            showToast({ type: 'error', message: `Error al guardar el formulario: ${err.message}` });
-        } finally {
-            setIsSavingDossier(false);
-        }
-    };
+    }, [activeTab, subTab, selectedBillingDate, pendingStatusFilter]);
 
     const [isRefreshingRealtime, setIsRefreshingRealtime] = useState(false);
     const [lastRealtimeSync, setLastRealtimeSync] = useState<string>('');
@@ -1668,8 +1418,6 @@ export default function BillingDashboard() {
     const [unifyPreviewLoading, setUnifyPreviewLoading] = useState(false);
     const [unifyNextInvoicePreview, setUnifyNextInvoicePreview] = useState<string>('');
     const fetchInFlightRef = useRef(false);
-    const [portfolioPage, setPortfolioPage] = useState(1);
-    const [portfolioPageSize, setPortfolioPageSize] = useState<50 | 100>(50);
 
     // Central Data Fetching
     const fetchData = useCallback(async (silentOrEvent?: boolean | React.MouseEvent) => {
@@ -1828,8 +1576,7 @@ export default function BillingDashboard() {
                         'billing_delivery_grace_minutes',
                         'billing_cut_close_time',
                         'billing_wo_classification',
-                        'billing_wo_warehouse',
-                        'billing_credit_guard_mode'
+                        'billing_wo_warehouse'
                     ]),
                 supabase
                     .from('orders')
@@ -1960,9 +1707,6 @@ export default function BillingDashboard() {
                     if (s.key === 'billing_cut_close_time' && s.value) setCutCloseTime(String(s.value));
                     if (s.key === 'billing_wo_classification' && s.value) setWoClassification(String(s.value));
                     if (s.key === 'billing_wo_warehouse' && s.value) setWoWarehouse(String(s.value));
-                    if (s.key === 'billing_credit_guard_mode' && s.value) {
-                        setCreditGuardMode(String(s.value).toLowerCase() === 'block' ? 'block' : 'alert');
-                    }
                 });
             }
 
@@ -2210,19 +1954,25 @@ export default function BillingDashboard() {
         }
     };
 
+    const hasAnyBillingAccess =
+        canViewOperations ||
+        canViewRadian ||
+        canViewOverweight ||
+        canViewConfig ||
+        canAssignOffAgreementCommercial;
+
     useEffect(() => {
-        if (permissionsLoaded && (hasInvoicingAccess || hasPortfolioAccess || hasConfigAccess)) {
+        if (permissionsLoaded && hasAnyBillingAccess) {
             fetchData();
         }
-    }, [permissionsLoaded, hasInvoicingAccess, hasPortfolioAccess, hasConfigAccess, fetchData]);
+    }, [permissionsLoaded, hasAnyBillingAccess, fetchData]);
 
     // Real-Time Synchronization (WebSockets + Tab Focus + Silent Heartbeat)
     useEffect(() => {
-        if (!permissionsLoaded || !(hasInvoicingAccess || hasPortfolioAccess || hasConfigAccess)) return;
+        if (!permissionsLoaded || !hasAnyBillingAccess) return;
 
         let debounceTimer: ReturnType<typeof setTimeout> | null = null;
         const triggerSilentRefresh = () => {
-            if (activeTab === 'portfolio') return;
             if (debounceTimer) clearTimeout(debounceTimer);
             debounceTimer = setTimeout(() => {
                 fetchData(true);
@@ -2248,7 +1998,7 @@ export default function BillingDashboard() {
         document.addEventListener('visibilitychange', handleFocusOrVisibility);
 
         const heartbeatInterval = setInterval(() => {
-            if (document.visibilityState === 'visible' && activeTab !== 'portfolio') {
+            if (document.visibilityState === 'visible') {
                 fetchData(true);
             }
         }, 60000);
@@ -2260,7 +2010,7 @@ export default function BillingDashboard() {
             document.removeEventListener('visibilitychange', handleFocusOrVisibility);
             supabase.removeChannel(channel);
         };
-    }, [permissionsLoaded, hasInvoicingAccess, hasPortfolioAccess, hasConfigAccess, fetchData, activeTab]);
+    }, [permissionsLoaded, hasAnyBillingAccess, fetchData]);
 
     // Memoized Status Counts for Pending Orders
     const pendingGraceCounts = useMemo(() => {
@@ -2612,103 +2362,9 @@ export default function BillingDashboard() {
         }
     };
 
-    // Filter Invoices (Portfolio)
-    const filteredInvoices = useMemo(() => {
-        const todayStr = getBogotaDateString();
-
-        return invoices.filter(inv => {
-            const rawDiff = diffBogotaDays(inv.due_date, todayStr);
-            const diffDays = Number.isFinite(rawDiff) ? rawDiff : 0;
-            const isPaid = inv.payment_status === 'paid';
-
-            if (portfolioStatusFilter === 'paid') {
-                if (!isPaid) return false;
-            } else if (portfolioStatusFilter === 'al_dia') {
-                if (isPaid || diffDays > 0) return false;
-            } else if (portfolioStatusFilter === 'vencido_1_15') {
-                if (isPaid || diffDays <= 0 || diffDays > 15) return false;
-            } else if (portfolioStatusFilter === 'vencido_16_30') {
-                if (isPaid || diffDays <= 15 || diffDays > 30) return false;
-            } else if (portfolioStatusFilter === 'vencido_30_mas') {
-                if (isPaid || diffDays <= 30) return false;
-            }
-
-            if (!billingSearchQuery) return true;
-            return matchesUniversalSearch(
-                inv,
-                billingSearchQuery,
-                i => [
-                    i.invoice_number || '',
-                    (i.orders?.profiles as any)?.company_name || '',
-                    (i.orders?.profiles as any)?.razon_social || '',
-                    (i.orders?.profiles as any)?.nit || '',
-                    i.payment_status || '',
-                    i.orders?.sequence_id ? `#${i.orders.sequence_id}` : '',
-                    inv.due_date || ''
-                ],
-                i => i.orders?.sequence_id
-            );
-        });
-    }, [invoices, portfolioStatusFilter, billingSearchQuery]);
-
-    useEffect(() => {
-        setPortfolioPage(1);
-    }, [portfolioStatusFilter, billingSearchQuery, portfolioPageSize]);
-
-    const portfolioTotalPages = Math.max(1, Math.ceil(filteredInvoices.length / portfolioPageSize));
-    const safePortfolioPage = Math.min(portfolioPage, portfolioTotalPages);
-    const paginatedInvoices = useMemo(() => {
-        const start = (safePortfolioPage - 1) * portfolioPageSize;
-        return filteredInvoices.slice(start, start + portfolioPageSize);
-    }, [filteredInvoices, safePortfolioPage, portfolioPageSize]);
-    const portfolioTodayStr = getBogotaDateString();
-
-    // Filter Dossiers (Portfolio)
-    const filteredDossiers = useMemo(() => {
-        return b2bClients.filter(client => {
-            const dossier = dossiersDataMap[client.id];
-            const hasDossier = !!dossier;
-            const status = hasDossier ? (Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 ? 'aprobado' : 'radicado') : 'pendiente';
-
-            if (dossierStatusFilter !== 'all' && status !== dossierStatusFilter) return false;
-
-            if (!billingSearchQuery) return true;
-            return matchesUniversalSearch(
-                client,
-                billingSearchQuery,
-                c => [
-                    c.company_name || '',
-                    c.razon_social || '',
-                    c.nit || '',
-                    c.email || '',
-                    c.phone || '',
-                    c.contact_name || '',
-                    status
-                ],
-                c => c.nit
-            );
-        });
-    }, [b2bClients, dossiersDataMap, dossierStatusFilter, billingSearchQuery]);
-
-    const dossierCounts = useMemo(() => {
-        let aprobados = 0;
-        let radicados = 0;
-        let pendientes = 0;
-
-        b2bClients.forEach(client => {
-            const dossier = dossiersDataMap[client.id];
-            const hasDossier = !!dossier;
-            const status = hasDossier ? (Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 ? 'aprobado' : 'radicado') : 'pendiente';
-            if (status === 'aprobado') aprobados++;
-            else if (status === 'radicado') radicados++;
-            else pendientes++;
-        });
-
-        return { aprobados, radicados, pendientes };
-    }, [b2bClients, dossiersDataMap]);
-
     // Open Cut Preview Modal & Compute Tripartite Deductions
     const handleOpenCutPreview = async (slot: 'AM' | 'PM' | 'ADJ') => {
+        if (!canEditOperations) return;
         setPreviewSlot(slot);
         setIsPreviewModalOpen(true);
         setLoadingPreview(true);
@@ -3554,6 +3210,7 @@ export default function BillingDashboard() {
     };
 
     const handleProcessReturn = async (ret: BillingReturn, decision: 'approved' | 'rejected') => {
+        if (!canEditOperations) return;
         try {
             if (decision === 'rejected') {
                 const { error: rejErr } = await supabase.from('billing_returns').update({ status: 'rejected' }).eq('id', ret.id);
@@ -4012,7 +3669,7 @@ export default function BillingDashboard() {
     };
 
     const handleConfirmRevertCut = async () => {
-        if (!cutToRevert) return;
+        if (!canEditOperations || !cutToRevert) return;
         if (!revertWoConfirmed) {
             showToast({
                 type: 'warning',
@@ -4817,6 +4474,7 @@ export default function BillingDashboard() {
 
     // Acciones para Acumulados por Lote (Escenario 252)
     const handleAccumulateOrdersForBatch = async (targetOrderIds: string[]) => {
+        if (!canEditOperations) return;
         if (!targetOrderIds || targetOrderIds.length === 0) return;
 
         // Poka-Yoke: Verificar si alguno ya tiene factura oficial o corte emitido
@@ -4883,6 +4541,7 @@ export default function BillingDashboard() {
     };
 
     const handleDeaccumulateOrders = async (targetOrderIds: string[]) => {
+        if (!canEditOperations) return;
         if (!targetOrderIds || targetOrderIds.length === 0) return;
         setIsProcessing(true);
         try {
@@ -5227,6 +4886,7 @@ export default function BillingDashboard() {
     };
 
     const handleBillOrdersOneByOne = async (targetOrderIds: string[]) => {
+        if (!canEditOperations) return;
         if (!targetOrderIds || targetOrderIds.length === 0) return;
         const allKnown = [...pendingOrders, ...batchAccumulatedOrders];
         const selected = allKnown.filter(o => targetOrderIds.includes(o.id));
@@ -5387,7 +5047,7 @@ export default function BillingDashboard() {
     };
 
     const fetchSequenceOverrideInfo = useCallback(async () => {
-        if (!hasConfigAccess) return;
+        if (!canViewConfig) return;
         try {
             const { data: sessionData } = await supabase.auth.getSession();
             const token = sessionData?.session?.access_token;
@@ -5403,13 +5063,13 @@ export default function BillingDashboard() {
         } catch (err) {
             console.warn('Error loading sequence override info:', err);
         }
-    }, [hasConfigAccess]);
+    }, [canViewConfig]);
 
     useEffect(() => {
-        if (hasConfigAccess && activeTab === 'configuration') {
+        if (canViewConfig && activeTab === 'configuration') {
             fetchSequenceOverrideInfo();
         }
-    }, [hasConfigAccess, activeTab, fetchSequenceOverrideInfo]);
+    }, [canViewConfig, activeTab, fetchSequenceOverrideInfo]);
 
     const openSequenceOverrideModal = async (target: 'invoice' | 'creditNote') => {
         const uiPrefix = (target === 'invoice' ? invoicePrefix : ncPrefix).trim().toUpperCase();
@@ -5484,6 +5144,7 @@ export default function BillingDashboard() {
     // Save Configuration Settings in app_settings (COM-29)
     const handleSaveConfiguration = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (!canEditConfig) return;
         setSavingConfig(true);
         try {
             const updates = [
@@ -5497,7 +5158,6 @@ export default function BillingDashboard() {
                 { key: 'billing_cut_close_time', value: String(cutCloseTime || '17:00'), description: 'Hora límite de cierre del corte de facturación (HH:MM) para el countdown de novedades de remisiones fuera de acuerdo a $0' },
                 { key: 'billing_wo_classification', value: String(woClassification || ''), description: 'Clasificación oficial contable en World Office Desktop (Columna AE) - Dejar vacío para importación estándar' },
                 { key: 'billing_wo_warehouse', value: String(woWarehouse || 'Principal'), description: 'Nombre exacto de la bodega física en World Office Desktop (Columna AG)' },
-                { key: 'billing_credit_guard_mode', value: creditGuardMode, description: 'Política de control de mora y cupo B2B (alert | block)' },
             ];
 
             for (const item of updates) {
@@ -5524,75 +5184,6 @@ export default function BillingDashboard() {
             setSavingConfig(false);
         }
     };
-
-    // Ageing Totals & Counts
-    const aging = useMemo(() => {
-        let alDia = 0;
-        let vencido1_15 = 0;
-        let vencido16_30 = 0;
-        let vencido30Mas = 0;
-        let totalPendiente = 0;
-        let countAlDia = 0;
-        let countVencido1_15 = 0;
-        let countVencido16_30 = 0;
-        let countVencido30Mas = 0;
-        let countPaid = 0;
-
-        const todayStr = getBogotaDateString();
-        const ncByParent = new Map<string, number>();
-        for (const inv of invoices) {
-            if (inv.is_credit_note && inv.parent_invoice_id) {
-                ncByParent.set(
-                    inv.parent_invoice_id,
-                    (ncByParent.get(inv.parent_invoice_id) || 0) + Number(inv.total_final || 0)
-                );
-            }
-        }
-
-        invoices.forEach(inv => {
-            if (inv.is_credit_note) return;
-            if (inv.payment_status === 'paid') {
-                countPaid++;
-                return;
-            }
-            const rawDiff = diffBogotaDays(inv.due_date, todayStr);
-            const diffDays = Number.isFinite(rawDiff) ? rawDiff : 0;
-            const amount = Math.max(
-                0,
-                inv.net_balance !== undefined && inv.net_balance !== null
-                    ? Number(inv.net_balance)
-                    : Number(inv.total_final || 0) - (ncByParent.get(inv.id) || 0)
-            );
-            totalPendiente += amount;
-
-            if (diffDays <= 0) {
-                alDia += amount;
-                countAlDia++;
-            } else if (diffDays <= 15) {
-                vencido1_15 += amount;
-                countVencido1_15++;
-            } else if (diffDays <= 30) {
-                vencido16_30 += amount;
-                countVencido16_30++;
-            } else {
-                vencido30Mas += amount;
-                countVencido30Mas++;
-            }
-        });
-
-        return {
-            alDia,
-            vencido1_15,
-            vencido16_30,
-            vencido30Mas,
-            totalPendiente,
-            countAlDia,
-            countVencido1_15,
-            countVencido16_30,
-            countVencido30Mas,
-            countPaid
-        };
-    }, [invoices]);
 
     const formatDeliveryDate = (dateStr?: string, slot?: string) => {
         if (!dateStr) return 'Sin fecha';
@@ -5679,7 +5270,7 @@ export default function BillingDashboard() {
         );
     }
 
-    if (!hasInvoicingAccess && !hasPortfolioAccess && !hasConfigAccess) {
+    if (!hasAnyBillingAccess) {
         return (
             <main style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', padding: '2rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                 <div style={{ backgroundColor: 'white', padding: '3.5rem 2.5rem', borderRadius: '24px', maxWidth: '480px', width: '100%', textAlign: 'center', border: '1px solid #E2E8F0', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.05)' }}>
@@ -5688,19 +5279,13 @@ export default function BillingDashboard() {
                     </div>
                     <h2 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#0F172A', marginBottom: '0.6rem' }}>Acceso Restringido</h2>
                     <p style={{ fontSize: '0.88rem', color: '#64748B', lineHeight: '1.5', margin: '0 0 1.8rem 0' }}>
-                        No tienes permisos asignados para acceder a Facturación, Cartera o Configuración.
+                        No tienes permisos asignados para acceder a Facturación o Configuración Fiscal.
                     </p>
                     <Link href="/admin/orders/create" style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: THEME.colors.primary, color: 'white', padding: '0.75rem 1.4rem', borderRadius: '12px', fontWeight: '700', fontSize: '0.85rem', textDecoration: 'none' }}>
                         <ArrowLeft size={16} /> Volver a Pedidos
                     </Link>
                 </div>
-                <OverweightBillingArbitrationModal
-                isOpen={isOverweightModalOpen}
-                onClose={() => setIsOverweightModalOpen(false)}
-                selectedDate={selectedBillingDate === 'all' ? undefined : selectedBillingDate}
-                onUpdated={() => fetchData()}
-            />
-        </main>
+            </main>
         );
     }
 
@@ -5835,7 +5420,7 @@ export default function BillingDashboard() {
                         {/* Left: Main Module Tabs + Integrated Subtabs */}
                         <div style={{ display: 'flex', gap: '3px', alignItems: 'center', flexWrap: 'wrap' }}>
                             <div style={{ display: 'inline-flex', gap: '2px', alignItems: 'center' }}>
-                                {hasInvoicingAccess && (
+                                {(canViewOperations || canAssignOffAgreementCommercial) && (
                                     <button
                                         onClick={() => setActiveTab('invoicing')}
                                         style={{ 
@@ -5858,72 +5443,53 @@ export default function BillingDashboard() {
                                     </button>
                                 )}
 
-                                <button
-                                    onClick={() => setActiveTab('cadena_radian')}
-                                    style={{ 
-                                        padding: '0.24rem 0.55rem', 
-                                        borderRadius: '5px', 
-                                        border: 'none', 
-                                        background: activeTab === 'cadena_radian' ? '#0D7A57' : 'transparent', 
-                                        fontWeight: '800', 
-                                        fontSize: '0.72rem', 
-                                        cursor: 'pointer', 
-                                        color: activeTab === 'cadena_radian' ? 'white' : '#64748B', 
-                                        boxShadow: activeTab === 'cadena_radian' ? '0 1px 3px rgba(13, 122, 87, 0.2)' : 'none',
-                                        transition: 'all 0.15s ease',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px'
-                                    }}
-                                >
-                                    <ShieldCheck size={12} /> Conciliación Cadena & RADIAN
-                                </button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => setIsOverweightModalOpen(true)}
-                                    style={{
-                                        padding: '0.24rem 0.55rem',
-                                        borderRadius: '5px',
-                                        border: '1px solid #F59E0B',
-                                        background: '#FFFBEB',
-                                        fontWeight: '800',
-                                        fontSize: '0.71rem',
-                                        cursor: 'pointer',
-                                        color: '#B45309',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px'
-                                    }}
-                                    title="Arbitraje de Excedentes de Báscula por Pedido + Producto (SÍ Cobrar -> Col M / NO Cobrar -> Col P)"
-                                >
-                                    <Scale size={12} /> Excedentes Báscula
-                                </button>
-
-                                {hasPortfolioAccess && (
+                                {canViewRadian && (
                                     <button
-                                        onClick={() => setActiveTab('portfolio')}
+                                        onClick={() => setActiveTab('cadena_radian')}
                                         style={{ 
                                             padding: '0.24rem 0.55rem', 
                                             borderRadius: '5px', 
                                             border: 'none', 
-                                            background: activeTab === 'portfolio' ? '#0D7A57' : 'transparent', 
+                                            background: activeTab === 'cadena_radian' ? '#0D7A57' : 'transparent', 
                                             fontWeight: '800', 
                                             fontSize: '0.72rem', 
                                             cursor: 'pointer', 
-                                            color: activeTab === 'portfolio' ? 'white' : '#64748B', 
-                                            boxShadow: activeTab === 'portfolio' ? '0 1px 3px rgba(13, 122, 87, 0.2)' : 'none',
+                                            color: activeTab === 'cadena_radian' ? 'white' : '#64748B', 
+                                            boxShadow: activeTab === 'cadena_radian' ? '0 1px 3px rgba(13, 122, 87, 0.2)' : 'none',
                                             transition: 'all 0.15s ease',
                                             display: 'inline-flex',
                                             alignItems: 'center',
                                             gap: '4px'
                                         }}
                                     >
-                                        <Wallet size={12} /> Cartera
+                                        <ShieldCheck size={12} /> Conciliación Cadena & RADIAN
                                     </button>
                                 )}
 
-                                {hasConfigAccess && (
+                                {canViewOverweight && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsOverweightModalOpen(true)}
+                                        style={{
+                                            padding: '0.24rem 0.55rem',
+                                            borderRadius: '5px',
+                                            border: '1px solid #F59E0B',
+                                            background: '#FFFBEB',
+                                            fontWeight: '800',
+                                            fontSize: '0.71rem',
+                                            cursor: 'pointer',
+                                            color: '#B45309',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '4px'
+                                        }}
+                                        title="Arbitraje de Excedentes de Báscula por Pedido + Producto (SÍ Cobrar -> Col M / NO Cobrar -> Col P)"
+                                    >
+                                        <Scale size={12} /> Excedentes Báscula
+                                    </button>
+                                )}
+
+                                {canViewConfig && (
                                     <button
                                         onClick={() => setActiveTab('configuration')}
                                         style={{ 
@@ -5944,6 +5510,14 @@ export default function BillingDashboard() {
                                     >
                                         <Settings size={12} /> Configuración
                                     </button>
+                                )}
+
+                                {((activeTab === 'invoicing' && !canEditOperations && !canAssignOffAgreementCommercial) ||
+                                    (activeTab === 'cadena_radian' && !canEditRadian) ||
+                                    (activeTab === 'configuration' && !canEditConfig)) && (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0.2rem 0.55rem', borderRadius: '999px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', color: '#475569', fontSize: '0.68rem', fontWeight: 700, marginLeft: '4px' }}>
+                                        <Eye size={11} /> Solo consulta
+                                    </span>
                                 )}
                             </div>
 
@@ -6031,49 +5605,6 @@ export default function BillingDashboard() {
                                     </button>
                                 </div>
                             )}
-
-                            {activeTab === 'portfolio' && (
-                                <div style={{ display: 'inline-flex', gap: '2px', backgroundColor: '#F1F5F9', padding: '2px', borderRadius: '6px' }}>
-                                    <button
-                                        onClick={() => setPortfolioSubTab('invoices')}
-                                        style={{ 
-                                            backgroundColor: portfolioSubTab === 'invoices' ? 'white' : 'transparent', 
-                                            color: portfolioSubTab === 'invoices' ? '#0D7A57' : '#64748B', 
-                                            padding: '0.20rem 0.50rem', 
-                                            borderRadius: '4px', 
-                                            border: 'none', 
-                                            fontWeight: '800', 
-                                            fontSize: '0.68rem', 
-                                            cursor: 'pointer', 
-                                            boxShadow: portfolioSubTab === 'invoices' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '4px'
-                                        }}
-                                    >
-                                        <FileText size={11} style={{ color: portfolioSubTab === 'invoices' ? '#0D7A57' : '#64748B' }} /> Facturas ({loading ? <AntigravityDotsSpinner size="xs" color="current" label="Cargando" /> : invoices.length})
-                                    </button>
-                                    <button
-                                        onClick={() => setPortfolioSubTab('dossiers')}
-                                        style={{ 
-                                            backgroundColor: portfolioSubTab === 'dossiers' ? 'white' : 'transparent', 
-                                            color: portfolioSubTab === 'dossiers' ? '#0F172A' : '#64748B', 
-                                            padding: '0.20rem 0.50rem', 
-                                            borderRadius: '4px', 
-                                            border: 'none', 
-                                            fontWeight: '800', 
-                                            fontSize: '0.68rem', 
-                                            cursor: 'pointer', 
-                                            boxShadow: portfolioSubTab === 'dossiers' ? '0 1px 2px rgba(0,0,0,0.06)' : 'none',
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '4px'
-                                        }}
-                                    >
-                                        <FileSignature size={11} style={{ color: portfolioSubTab === 'dossiers' ? '#0D7A57' : '#64748B' }} /> Fichas B2B ({b2bClients.length})
-                                    </button>
-                                </div>
-                            )}
                         </div>
 
                         {/* Right: Tanda operativa toggle + EN VIVO telemetría */}
@@ -6152,19 +5683,13 @@ export default function BillingDashboard() {
                                             value={billingSearchQuery}
                                             onChange={setBillingSearchQuery}
                                             placeholder={
-                                                activeTab === 'invoicing'
-                                                    ? (subTab === 'cuts' ? 'Buscar en historial de cortes...' : subTab === 'pending' ? 'Buscar por cliente, NIT, pedido (#ID), producto...' : 'Buscar devoluciones...')
-                                                    : (portfolioSubTab === 'invoices' ? 'Buscar facturas...' : 'Buscar clientes B2B...')
+                                                subTab === 'cuts' ? 'Buscar en historial de cortes...' : subTab === 'pending' ? 'Buscar por cliente, NIT, pedido (#ID), producto...' : 'Buscar devoluciones...'
                                             }
                                             filteredCount={
-                                                activeTab === 'invoicing'
-                                                    ? (subTab === 'cuts' ? filteredCuts.length : subTab === 'pending' ? filteredPendingOrders.length : filteredReturns.length)
-                                                    : (portfolioSubTab === 'invoices' ? filteredInvoices.length : filteredDossiers.length)
+                                                subTab === 'cuts' ? filteredCuts.length : subTab === 'pending' ? filteredPendingOrders.length : filteredReturns.length
                                             }
                                             totalCount={
-                                                activeTab === 'invoicing'
-                                                    ? (subTab === 'cuts' ? cuts.length : subTab === 'pending' ? pendingOrders.length : returns.length)
-                                                    : (portfolioSubTab === 'invoices' ? invoices.length : b2bClients.length)
+                                                subTab === 'cuts' ? cuts.length : subTab === 'pending' ? pendingOrders.length : returns.length
                                             }
                                             style={{ width: '100%', minWidth: '240px', maxWidth: '380px' }}
                                         />
@@ -6400,67 +5925,71 @@ export default function BillingDashboard() {
                                                 <span>Relación de pedidos (.xlsx)</span>
                                             </button>
 
-                                            {/* 🌙 Corte Tarde (Pre-Despacho FAC-IMP) */}
-                                            <button
-                                                type="button"
-                                                onClick={() => handleOpenCutPreview('PM')}
-                                                disabled={isProcessing || pendingFacImpOrdersCount === 0}
-                                                title={pendingFacImpOrdersCount === 0 
-                                                    ? 'No hay pedidos pendientes con Factura Impresa para esta tanda' 
-                                                    : 'Corte Pre-Despacho Tarde (FAC-IMP): Genera plano World Office exclusivamente para pedidos con Factura Electrónica Impresa obligatoria en muelle antes de la salida de ruta'}
-                                                style={{
-                                                    backgroundColor: pendingFacImpOrdersCount === 0 ? '#E2E8F0' : '#DC2626',
-                                                    color: pendingFacImpOrdersCount === 0 ? '#94A3B8' : 'white',
-                                                    border: 'none',
-                                                    padding: '0.28rem 0.65rem',
-                                                    borderRadius: '5px',
-                                                    fontWeight: '800',
-                                                    fontSize: '0.70rem',
-                                                    cursor: (isProcessing || pendingFacImpOrdersCount === 0) ? 'not-allowed' : 'pointer',
-                                                    opacity: pendingFacImpOrdersCount === 0 ? 0.65 : 1,
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '4px',
-                                                    boxShadow: pendingFacImpOrdersCount === 0 ? 'none' : '0 2px 5px rgba(220, 38, 38, 0.2)'
-                                                }}
-                                            >
-                                                <Moon size={11} />
-                                                <span>Corte Tarde (FAC-IMP) {pendingFacImpOrdersCount > 0 ? `(${pendingFacImpOrdersCount})` : '(0)'}</span>
-                                            </button>
+                                            {canEditOperations && (
+                                                <>
+                                                    {/* 🌙 Corte Tarde (Pre-Despacho FAC-IMP) */}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleOpenCutPreview('PM')}
+                                                        disabled={isProcessing || pendingFacImpOrdersCount === 0}
+                                                        title={pendingFacImpOrdersCount === 0 
+                                                            ? 'No hay pedidos pendientes con Factura Impresa para esta tanda' 
+                                                            : 'Corte Pre-Despacho Tarde (FAC-IMP): Genera plano World Office exclusivamente para pedidos con Factura Electrónica Impresa obligatoria en muelle antes de la salida de ruta'}
+                                                        style={{
+                                                            backgroundColor: pendingFacImpOrdersCount === 0 ? '#E2E8F0' : '#DC2626',
+                                                            color: pendingFacImpOrdersCount === 0 ? '#94A3B8' : 'white',
+                                                            border: 'none',
+                                                            padding: '0.28rem 0.65rem',
+                                                            borderRadius: '5px',
+                                                            fontWeight: '800',
+                                                            fontSize: '0.70rem',
+                                                            cursor: (isProcessing || pendingFacImpOrdersCount === 0) ? 'not-allowed' : 'pointer',
+                                                            opacity: pendingFacImpOrdersCount === 0 ? 0.65 : 1,
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '4px',
+                                                            boxShadow: pendingFacImpOrdersCount === 0 ? 'none' : '0 2px 5px rgba(220, 38, 38, 0.2)'
+                                                        }}
+                                                    >
+                                                        <Moon size={11} />
+                                                        <span>Corte Tarde (FAC-IMP) {pendingFacImpOrdersCount > 0 ? `(${pendingFacImpOrdersCount})` : '(0)'}</span>
+                                                    </button>
 
-                                            {/* ☀️ Corte Mañana (Post-Entrega) */}
-                                            <button
-                                                type="button"
-                                                onClick={() => isDateLockedByCutAM ? undefined : handleOpenCutPreview('AM')}
-                                                disabled={pendingOrdersCount === 0 || isProcessing || isDateLockedByCutAM}
-                                                title={isDateLockedByCutAM 
-                                                    ? 'Esta fecha ya tiene un corte AM cerrado. Modo Consulta activo' 
-                                                    : 'Corte Post-Entrega Mañana (AM): Formaliza facturación de pedidos entregados bajo remisión tras cumplirse el margen de gracia de 120m y novedades de báscula'}
-                                                style={{
-                                                    backgroundColor: isDateLockedByCutAM ? '#E2E8F0' : '#0D7A57',
-                                                    color: isDateLockedByCutAM ? '#64748B' : 'white',
-                                                    border: 'none',
-                                                    padding: '0.28rem 0.70rem',
-                                                    borderRadius: '5px',
-                                                    fontWeight: '800',
-                                                    fontSize: '0.70rem',
-                                                    cursor: (pendingOrdersCount === 0 || isDateLockedByCutAM) ? 'not-allowed' : 'pointer',
-                                                    opacity: (pendingOrdersCount === 0 || isDateLockedByCutAM) ? 0.6 : 1,
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '4px',
-                                                    boxShadow: isDateLockedByCutAM ? 'none' : '0 2px 5px rgba(13, 122, 87, 0.2)'
-                                                }}
-                                            >
-                                                {isDateLockedByCutAM ? <Lock size={11} /> : <Sun size={11} />}
-                                                <span>
-                                                    {isDateLockedByCutAM 
-                                                        ? 'Corte AM Cerrado' 
-                                                        : `Corte Mañana (AM) ${selectedOrderIds.length > 0 ? `(${selectedOrderIds.length})` : `(${pendingOrdersCount})`}`}
-                                                </span>
-                                            </button>
+                                                    {/* ☀️ Corte Mañana (Post-Entrega) */}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => isDateLockedByCutAM ? undefined : handleOpenCutPreview('AM')}
+                                                        disabled={pendingOrdersCount === 0 || isProcessing || isDateLockedByCutAM}
+                                                        title={isDateLockedByCutAM 
+                                                            ? 'Esta fecha ya tiene un corte AM cerrado. Modo Consulta activo' 
+                                                            : 'Corte Post-Entrega Mañana (AM): Formaliza facturación de pedidos entregados bajo remisión tras cumplirse el margen de gracia de 120m y novedades de báscula'}
+                                                        style={{
+                                                            backgroundColor: isDateLockedByCutAM ? '#E2E8F0' : '#0D7A57',
+                                                            color: isDateLockedByCutAM ? '#64748B' : 'white',
+                                                            border: 'none',
+                                                            padding: '0.28rem 0.70rem',
+                                                            borderRadius: '5px',
+                                                            fontWeight: '800',
+                                                            fontSize: '0.70rem',
+                                                            cursor: (pendingOrdersCount === 0 || isDateLockedByCutAM) ? 'not-allowed' : 'pointer',
+                                                            opacity: (pendingOrdersCount === 0 || isDateLockedByCutAM) ? 0.6 : 1,
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '4px',
+                                                            boxShadow: isDateLockedByCutAM ? 'none' : '0 2px 5px rgba(13, 122, 87, 0.2)'
+                                                        }}
+                                                    >
+                                                        {isDateLockedByCutAM ? <Lock size={11} /> : <Sun size={11} />}
+                                                        <span>
+                                                            {isDateLockedByCutAM 
+                                                                ? 'Corte AM Cerrado' 
+                                                                : `Corte Mañana (AM) ${selectedOrderIds.length > 0 ? `(${selectedOrderIds.length})` : `(${pendingOrdersCount})`}`}
+                                                        </span>
+                                                    </button>
+                                                </>
+                                            )}
 
-                                            {hasInvoicingAccess && latestCutForSelectedDate && (
+                                            {canEditOperations && latestCutForSelectedDate && (
                                                 <button
                                                     type="button"
                                                     onClick={() => handleOpenRevertModal(latestCutForSelectedDate)}
@@ -6485,7 +6014,7 @@ export default function BillingDashboard() {
                                                 </button>
                                             )}
 
-                                            {canCreateHistoricalBillingOrder(user) && (
+                                            {canEditOperations && canCreateHistoricalBillingOrder(user) && (
                                                 <button
                                                     type="button"
                                                     onClick={() => setShowHistoricalModal(true)}
@@ -6510,26 +6039,6 @@ export default function BillingDashboard() {
                                                 </button>
                                             )}
                                         </>
-                                    )}
-
-                                    {/* Acciones en Cartera (Dossiers) */}
-                                    {activeTab === 'portfolio' && portfolioSubTab === 'dossiers' && (
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                                            <button
-                                                onClick={handleCreateNewDossier}
-                                                style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.32rem 0.65rem', borderRadius: '5px', fontWeight: '800', fontSize: '0.70rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', boxShadow: '0 2px 4px rgba(13, 122, 87, 0.2)' }}
-                                            >
-                                                <Plus size={11} strokeWidth={2.5} /> Crear Expediente
-                                            </button>
-                                            <a
-                                                href="/admin/commercial/billing/print-credit/blank"
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                style={{ backgroundColor: 'white', border: '1px solid #CBD5E1', color: '#334155', padding: '0.32rem 0.60rem', borderRadius: '5px', fontWeight: '700', fontSize: '0.70rem', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                            >
-                                                <Printer size={11} /> Imprimir Vacío
-                                            </a>
-                                        </div>
                                     )}
                                 </div>
                             </div>
@@ -6745,7 +6254,7 @@ export default function BillingDashboard() {
                                         </div>
 
                                         {/* Remisiones retenidas sin precio */}
-                                        {unpricedOffAgreementCount > 0 && (
+                                        {unpricedOffAgreementCount > 0 && (canEditOperations || canAssignOffAgreementCommercial) && (
                                             <button
                                                 type="button"
                                                 onClick={() => handleOpenAssignPriceModal()}
@@ -6771,7 +6280,7 @@ export default function BillingDashboard() {
                                     </div>
 
                                     {/* Flanco Derecho: Selección Contextual */}
-                                    {selectedOrderIds.length > 0 && (
+                                    {canEditOperations && selectedOrderIds.length > 0 && (
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                                             <button
                                                 type="button"
@@ -6852,7 +6361,7 @@ export default function BillingDashboard() {
                 </div>
 
                 {/* INVOICING SUBMODULE */}
-                {activeTab === 'invoicing' && (
+                {activeTab === 'invoicing' && (canViewOperations || canAssignOffAgreementCommercial) && (
                     <div>
 
                         {/* SUBTAB: HISTORIAL DE CORTES */}
@@ -6898,28 +6407,30 @@ export default function BillingDashboard() {
                                                     >
                                                         <ShoppingCart size={14} /> Ver {pendingOrdersCount} Pedidos por Facturar
                                                     </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => isDateLockedByCutAM ? undefined : handleOpenCutPreview('AM')}
-                                                        disabled={isDateLockedByCutAM}
-                                                        title={isDateLockedByCutAM ? 'Esta fecha ya tiene un corte cerrado. Modo Consulta activo' : 'Generar Corte AM'}
-                                                        style={{
-                                                            backgroundColor: '#F1F5F9',
-                                                            color: isDateLockedByCutAM ? '#94A3B8' : '#334155',
-                                                            border: isDateLockedByCutAM ? '1px solid #E2E8F0' : '1px solid #CBD5E1',
-                                                            padding: '0.48rem 1rem',
-                                                            borderRadius: '8px',
-                                                            fontWeight: '700',
-                                                            fontSize: '0.78rem',
-                                                            cursor: isDateLockedByCutAM ? 'not-allowed' : 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '6px',
-                                                            opacity: isDateLockedByCutAM ? 0.55 : 1
-                                                        }}
-                                                    >
-                                                        {isDateLockedByCutAM ? <Lock size={14} /> : <Sun size={14} />} {isDateLockedByCutAM ? 'Corte AM Cerrado (Solo Consulta)' : 'Auditar y Generar Corte AM (' + pendingOrdersCount + ')'}
-                                                    </button>
+                                                    {canEditOperations && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => isDateLockedByCutAM ? undefined : handleOpenCutPreview('AM')}
+                                                            disabled={isDateLockedByCutAM}
+                                                            title={isDateLockedByCutAM ? 'Esta fecha ya tiene un corte cerrado. Modo Consulta activo' : 'Generar Corte AM'}
+                                                            style={{
+                                                                backgroundColor: '#F1F5F9',
+                                                                color: isDateLockedByCutAM ? '#94A3B8' : '#334155',
+                                                                border: isDateLockedByCutAM ? '1px solid #E2E8F0' : '1px solid #CBD5E1',
+                                                                padding: '0.48rem 1rem',
+                                                                borderRadius: '8px',
+                                                                fontWeight: '700',
+                                                                fontSize: '0.78rem',
+                                                                cursor: isDateLockedByCutAM ? 'not-allowed' : 'pointer',
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '6px',
+                                                                opacity: isDateLockedByCutAM ? 0.55 : 1
+                                                            }}
+                                                        >
+                                                            {isDateLockedByCutAM ? <Lock size={14} /> : <Sun size={14} />} {isDateLockedByCutAM ? 'Corte AM Cerrado (Solo Consulta)' : 'Auditar y Generar Corte AM (' + pendingOrdersCount + ')'}
+                                                        </button>
+                                                    )}
                                                 </div>
                                             )}
                                         </div>
@@ -7009,29 +6520,31 @@ export default function BillingDashboard() {
                                                                     >
                                                                         <FileSpreadsheet size={13} style={{ color: '#166534' }} /> Relación (.xlsx)
                                                                     </button>
-                                                                    <button 
-                                                                        type="button"
-                                                                        onClick={() => handleOpenRevertModal(cut)}
-                                                                        disabled={isProcessing}
-                                                                        style={{ 
-                                                                            backgroundColor: '#FEF2F2', 
-                                                                            color: '#DC2626', 
-                                                                            padding: '0.36rem 0.70rem', 
-                                                                            borderRadius: '7px', 
-                                                                            border: '1px solid #FECACA', 
-                                                                            fontWeight: '700', 
-                                                                            fontSize: '0.72rem', 
-                                                                            cursor: isProcessing ? 'wait' : 'pointer', 
-                                                                            display: 'inline-flex', 
-                                                                            alignItems: 'center', 
-                                                                            gap: '4px', 
-                                                                            transition: 'all 0.15s ease', 
-                                                                            boxShadow: '0 1px 2px rgba(220, 38, 38, 0.05)' 
-                                                                        }}
-                                                                        title="Revertir este corte, liberar pedidos a pendientes y rebobinar consecutivos si corresponde"
-                                                                    >
-                                                                        <RotateCcw size={12} style={{ color: '#DC2626' }} /> Revertir
-                                                                    </button>
+                                                                    {canEditOperations && (
+                                                                        <button 
+                                                                            type="button"
+                                                                            onClick={() => handleOpenRevertModal(cut)}
+                                                                            disabled={isProcessing}
+                                                                            style={{ 
+                                                                                backgroundColor: '#FEF2F2', 
+                                                                                color: '#DC2626', 
+                                                                                padding: '0.36rem 0.70rem', 
+                                                                                borderRadius: '7px', 
+                                                                                border: '1px solid #FECACA', 
+                                                                                fontWeight: '700', 
+                                                                                fontSize: '0.72rem', 
+                                                                                cursor: isProcessing ? 'wait' : 'pointer', 
+                                                                                display: 'inline-flex', 
+                                                                                alignItems: 'center', 
+                                                                                gap: '4px', 
+                                                                                transition: 'all 0.15s ease', 
+                                                                                boxShadow: '0 1px 2px rgba(220, 38, 38, 0.05)' 
+                                                                            }}
+                                                                            title="Revertir este corte, liberar pedidos a pendientes y rebobinar consecutivos si corresponde"
+                                                                        >
+                                                                            <RotateCcw size={12} style={{ color: '#DC2626' }} /> Revertir
+                                                                        </button>
+                                                                    )}
                                                                 </div>
                                                             </td>
                                                         </tr>
@@ -7142,7 +6655,7 @@ export default function BillingDashboard() {
 
                                     {/* Acciones para Acumulados */}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                        {selectedOrderIds.length > 0 && (
+                                        {canEditOperations && selectedOrderIds.length > 0 && (
                                             <>
                                                 {/* Botón Desacumular / Regresar a Pendientes */}
                                                 <button
@@ -7758,6 +7271,7 @@ export default function BillingDashboard() {
                                                                 <span>{itemCount} ítems</span>
                                                             </button>
                                                             {(() => {
+                                                                if (!canViewOverweight) return null;
                                                                 const owItems = Array.isArray(order.order_items)
                                                                     ? order.order_items.filter((it: any) => (Number(it.picked_quantity) || 0) - (Number(it.quantity) || 0) > 0.001)
                                                                     : [];
@@ -7889,6 +7403,7 @@ export default function BillingDashboard() {
                                                                                 {/* Badge Neón Eléctrico Compacto */}
                                                                                 <div 
                                                                                     onClick={(e) => {
+                                                                                        if (!canEditOperations) return;
                                                                                         e.stopPropagation();
                                                                                         setWoTargetOrder(order);
                                                                                         setWoTargetReturn(firstReturn);
@@ -7896,7 +7411,7 @@ export default function BillingDashboard() {
                                                                                         setWoFolioInput(firstReturn?.credit_note_number || `NC-${order.sequence_id}-2010`);
                                                                                         setWoModalOpen(true);
                                                                                     }}
-                                                                                    title="Acción Contable: Haga clic para radicar NC en World Office"
+                                                                                    title={canEditOperations ? 'Acción Contable: Haga clic para radicar NC en World Office' : 'Pendiente radicación NC en World Office (Solo consulta)'}
                                                                                     style={{ 
                                                                                         background: 'linear-gradient(135deg, #FAF5FF 0%, #F3E8FF 100%)', 
                                                                                         color: '#6B21A8', 
@@ -7909,7 +7424,7 @@ export default function BillingDashboard() {
                                                                                         display: 'inline-flex', 
                                                                                         alignItems: 'center', 
                                                                                         gap: '4px',
-                                                                                        cursor: 'pointer',
+                                                                                        cursor: canEditOperations ? 'pointer' : 'default',
                                                                                         letterSpacing: '0.01em',
                                                                                         whiteSpace: 'nowrap',
                                                                                         animation: 'woPulse 2s infinite'
@@ -7971,34 +7486,36 @@ export default function BillingDashboard() {
                                                                                         )}
                                                                                     </button>
 
-                                                                                    <button
-                                                                                        type="button"
-                                                                                        onClick={(e) => {
-                                                                                            e.stopPropagation();
-                                                                                            setWoTargetOrder(order);
-                                                                                            setWoTargetReturn(firstReturn);
-                                                                                            setWoTargetPqr(associatedPqr);
-                                                                                            setWoFolioInput(firstReturn?.credit_note_number || `NC-${order.sequence_id}-2010`);
-                                                                                            setWoModalOpen(true);
-                                                                                        }}
-                                                                                        style={{
-                                                                                            backgroundColor: '#7C3AED',
-                                                                                            color: '#FFFFFF',
-                                                                                            border: 'none',
-                                                                                            borderRadius: '4px',
-                                                                                            padding: '0.12rem 0.35rem',
-                                                                                            fontSize: '0.58rem',
-                                                                                            fontWeight: '700',
-                                                                                            cursor: 'pointer',
-                                                                                            display: 'inline-flex',
-                                                                                            alignItems: 'center',
-                                                                                            gap: '2px',
-                                                                                            whiteSpace: 'nowrap'
-                                                                                        }}
-                                                                                        title="Registrar número de radicado oficial de World Office"
-                                                                                    >
-                                                                                        <Zap size={8} /> Radicar
-                                                                                    </button>
+                                                                                    {canEditOperations && (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={(e) => {
+                                                                                                e.stopPropagation();
+                                                                                                setWoTargetOrder(order);
+                                                                                                setWoTargetReturn(firstReturn);
+                                                                                                setWoTargetPqr(associatedPqr);
+                                                                                                setWoFolioInput(firstReturn?.credit_note_number || `NC-${order.sequence_id}-2010`);
+                                                                                                setWoModalOpen(true);
+                                                                                            }}
+                                                                                            style={{
+                                                                                                backgroundColor: '#7C3AED',
+                                                                                                color: '#FFFFFF',
+                                                                                                border: 'none',
+                                                                                                borderRadius: '4px',
+                                                                                                padding: '0.12rem 0.35rem',
+                                                                                                fontSize: '0.58rem',
+                                                                                                fontWeight: '700',
+                                                                                                cursor: 'pointer',
+                                                                                                display: 'inline-flex',
+                                                                                                alignItems: 'center',
+                                                                                                gap: '2px',
+                                                                                                whiteSpace: 'nowrap'
+                                                                                            }}
+                                                                                            title="Registrar número de radicado oficial de World Office"
+                                                                                        >
+                                                                                            <Zap size={8} /> Radicar
+                                                                                        </button>
+                                                                                    )}
                                                                                 </div>
                                                                             </div>
                                                                         );
@@ -8424,30 +7941,32 @@ export default function BillingDashboard() {
                                     </div>
 
                                     {/* Action: Generar Corte NC (ADJ) */}
-                                    <button
-                                        type="button"
-                                        onClick={() => handleOpenCutPreview('ADJ')}
-                                        disabled={isProcessing}
-                                        style={{
-                                            backgroundColor: '#7C3AED',
-                                            color: '#FFFFFF',
-                                            border: 'none',
-                                            padding: '0.38rem 0.85rem',
-                                            borderRadius: '7px',
-                                            fontWeight: '800',
-                                            fontSize: '0.75rem',
-                                            cursor: isProcessing ? 'not-allowed' : 'pointer',
-                                            opacity: isProcessing ? 0.6 : 1,
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            gap: '6px',
-                                            boxShadow: '0 2px 5px rgba(124, 58, 237, 0.25)'
-                                        }}
-                                        title="Previsualizar y emitir Corte de Notas Crédito (ADJ)"
-                                    >
-                                        <Receipt size={14} />
-                                        <span>Generar Corte NC (ADJ)</span>
-                                    </button>
+                                    {canEditOperations && (
+                                        <button
+                                            type="button"
+                                            onClick={() => handleOpenCutPreview('ADJ')}
+                                            disabled={isProcessing}
+                                            style={{
+                                                backgroundColor: '#7C3AED',
+                                                color: '#FFFFFF',
+                                                border: 'none',
+                                                padding: '0.38rem 0.85rem',
+                                                borderRadius: '7px',
+                                                fontWeight: '800',
+                                                fontSize: '0.75rem',
+                                                cursor: isProcessing ? 'not-allowed' : 'pointer',
+                                                opacity: isProcessing ? 0.6 : 1,
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '6px',
+                                                boxShadow: '0 2px 5px rgba(124, 58, 237, 0.25)'
+                                            }}
+                                            title="Previsualizar y emitir Corte de Notas Crédito (ADJ)"
+                                        >
+                                            <Receipt size={14} />
+                                            <span>Generar Corte NC (ADJ)</span>
+                                        </button>
+                                    )}
 
                                     {/* Action: Descargar Excel NC del Día */}
                                     <button
@@ -8547,7 +8066,7 @@ export default function BillingDashboard() {
                                                                     {nc.pqrFolio && <span style={{ fontSize: '0.62rem', color: '#64748B', fontWeight: '700' }}>{nc.pqrFolio}</span>}
                                                                 </td>
                                                                 <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>
-                                                                    {matchingOrder ? (
+                                                                    {canEditOperations && matchingOrder ? (
                                                                         <button
                                                                             type="button"
                                                                             onClick={() => {
@@ -8657,20 +8176,24 @@ export default function BillingDashboard() {
                                                                                 Pendiente Aprobación Comercial (F15)
                                                                             </span>
                                                                         ) : (
-                                                                            <>
-                                                                                <button
-                                                                                    onClick={() => handleProcessReturn(ret, 'approved')}
-                                                                                    style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}
-                                                                                >
-                                                                                    Aprobar Descuento
-                                                                                </button>
-                                                                                <button
-                                                                                    onClick={() => handleProcessReturn(ret, 'rejected')}
-                                                                                    style={{ backgroundColor: '#F1F5F9', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '700', fontSize: '0.72rem', cursor: 'pointer' }}
-                                                                                >
-                                                                                    Rechazar
-                                                                                </button>
-                                                                            </>
+                                                                            canEditOperations ? (
+                                                                                <>
+                                                                                    <button
+                                                                                        onClick={() => handleProcessReturn(ret, 'approved')}
+                                                                                        style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}
+                                                                                    >
+                                                                                        Aprobar Descuento
+                                                                                    </button>
+                                                                                    <button
+                                                                                        onClick={() => handleProcessReturn(ret, 'rejected')}
+                                                                                        style={{ backgroundColor: '#F1F5F9', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '700', fontSize: '0.72rem', cursor: 'pointer' }}
+                                                                                    >
+                                                                                        Rechazar
+                                                                                    </button>
+                                                                                </>
+                                                                            ) : (
+                                                                                <span style={{ fontSize: '0.70rem', color: '#64748B', fontWeight: '700' }}>Pendiente (Solo consulta)</span>
+                                                                            )
                                                                         )
                                                                     ) : (
                                                                         <span style={{ fontSize: '0.70rem', color: '#059669', fontWeight: '800' }}>Aprobado</span>
@@ -8689,671 +8212,6 @@ export default function BillingDashboard() {
                     </div>
                 )}
 
-                {/* PORTFOLIO SUBMODULE */}
-                {activeTab === 'portfolio' && (
-                    <div>
-                        {portfolioSubTab === 'invoices' ? (
-                            <>
-                                <div style={{ display: 'flex', gap: '8px', marginBottom: '0.85rem' }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setPortfolioViewMode('ledger')}
-                                        style={{
-                                            padding: '0.45rem 0.9rem',
-                                            borderRadius: '8px',
-                                            fontWeight: 800,
-                                            fontSize: '0.78rem',
-                                            border: '1px solid #CBD5E1',
-                                            backgroundColor: portfolioViewMode === 'ledger' ? '#0D7A57' : 'white',
-                                            color: portfolioViewMode === 'ledger' ? 'white' : '#334155',
-                                            cursor: 'pointer'
-                                        }}
-                                    >
-                                        Libro Mayor (Por Cliente / Recaudos)
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setPortfolioViewMode('invoices')}
-                                        style={{
-                                            padding: '0.45rem 0.9rem',
-                                            borderRadius: '8px',
-                                            fontWeight: 800,
-                                            fontSize: '0.78rem',
-                                            border: '1px solid #CBD5E1',
-                                            backgroundColor: portfolioViewMode === 'invoices' ? '#0D7A57' : 'white',
-                                            color: portfolioViewMode === 'invoices' ? 'white' : '#334155',
-                                            cursor: 'pointer'
-                                        }}
-                                    >
-                                        Detalle por Factura ({invoices.length})
-                                    </button>
-                                </div>
-
-                                {portfolioViewMode === 'ledger' ? (
-                                    <PortfolioSubmodule onPaymentChanged={fetchData} />
-                                ) : (
-                                <>
-                                {/* 1. Aging Receivable Interactive Metric Cards */}
-                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.65rem', marginBottom: '0.85rem' }}>
-                                    {/* Card 1: Al Día */}
-                                    <div
-                                        onClick={() => setPortfolioStatusFilter(prev => prev === 'al_dia' ? 'all' : 'al_dia')}
-                                        style={{
-                                            backgroundColor: 'white',
-                                            padding: '0.85rem 1rem',
-                                            borderRadius: '12px',
-                                            border: portfolioStatusFilter === 'al_dia' ? '2px solid #059669' : '1px solid #E2E8F0',
-                                            boxShadow: portfolioStatusFilter === 'al_dia' ? '0 0 0 3px rgba(5, 150, 105, 0.12)' : '0 1px 3px rgba(0,0,0,0.02)',
-                                            cursor: 'pointer',
-                                            transition: 'all 0.15s ease'
-                                        }}
-                                    >
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#059669', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                <CheckCircle2 size={12} /> Al Día (Vigente)
-                                            </span>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#065F46', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', padding: '1px 6px', borderRadius: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                                                {aging.countAlDia}
-                                            </span>
-                                        </div>
-                                        <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
-                                            {formatMoney(aging.alDia)}
-                                        </div>
-                                    </div>
-
-                                    {/* Card 2: Vencido 1 a 15 días */}
-                                    <div
-                                        onClick={() => setPortfolioStatusFilter(prev => prev === 'vencido_1_15' ? 'all' : 'vencido_1_15')}
-                                        style={{
-                                            backgroundColor: 'white',
-                                            padding: '0.85rem 1rem',
-                                            borderRadius: '12px',
-                                            border: portfolioStatusFilter === 'vencido_1_15' ? '2px solid #D97706' : '1px solid #E2E8F0',
-                                            boxShadow: portfolioStatusFilter === 'vencido_1_15' ? '0 0 0 3px rgba(217, 119, 6, 0.12)' : '0 1px 3px rgba(0,0,0,0.02)',
-                                            cursor: 'pointer',
-                                            transition: 'all 0.15s ease'
-                                        }}
-                                    >
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#D97706', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                <Clock size={12} /> Vencido 1 a 15 días
-                                            </span>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', padding: '1px 6px', borderRadius: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                                                {aging.countVencido1_15}
-                                            </span>
-                                        </div>
-                                        <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#D97706', fontVariantNumeric: 'tabular-nums' }}>
-                                            {formatMoney(aging.vencido1_15)}
-                                        </div>
-                                    </div>
-
-                                    {/* Card 3: Vencido 16 a 30 días */}
-                                    <div
-                                        onClick={() => setPortfolioStatusFilter(prev => prev === 'vencido_16_30' ? 'all' : 'vencido_16_30')}
-                                        style={{
-                                            backgroundColor: 'white',
-                                            padding: '0.85rem 1rem',
-                                            borderRadius: '12px',
-                                            border: portfolioStatusFilter === 'vencido_16_30' ? '2px solid #EA580C' : '1px solid #E2E8F0',
-                                            boxShadow: portfolioStatusFilter === 'vencido_16_30' ? '0 0 0 3px rgba(234, 88, 12, 0.12)' : '0 1px 3px rgba(0,0,0,0.02)',
-                                            cursor: 'pointer',
-                                            transition: 'all 0.15s ease'
-                                        }}
-                                    >
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#EA580C', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                <AlertTriangle size={12} /> Vencido 16 a 30 días
-                                            </span>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#9A3412', backgroundColor: '#FFF7ED', border: '1px solid #FFEDD5', padding: '1px 6px', borderRadius: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                                                {aging.countVencido16_30}
-                                            </span>
-                                        </div>
-                                        <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#EA580C', fontVariantNumeric: 'tabular-nums' }}>
-                                            {formatMoney(aging.vencido16_30)}
-                                        </div>
-                                    </div>
-
-                                    {/* Card 4: Vencido > 30 días */}
-                                    <div
-                                        onClick={() => setPortfolioStatusFilter(prev => prev === 'vencido_30_mas' ? 'all' : 'vencido_30_mas')}
-                                        style={{
-                                            backgroundColor: 'white',
-                                            padding: '0.85rem 1rem',
-                                            borderRadius: '12px',
-                                            border: portfolioStatusFilter === 'vencido_30_mas' ? '2px solid #DC2626' : '1px solid #E2E8F0',
-                                            boxShadow: portfolioStatusFilter === 'vencido_30_mas' ? '0 0 0 3px rgba(220, 38, 38, 0.12)' : '0 1px 3px rgba(0,0,0,0.02)',
-                                            cursor: 'pointer',
-                                            transition: 'all 0.15s ease'
-                                        }}
-                                    >
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#DC2626', textTransform: 'uppercase', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                                <AlertCircle size={12} /> Vencido &gt; 30 días
-                                            </span>
-                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#991B1B', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', padding: '1px 6px', borderRadius: '4px', fontVariantNumeric: 'tabular-nums' }}>
-                                                {aging.countVencido30Mas}
-                                            </span>
-                                        </div>
-                                        <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#DC2626', fontVariantNumeric: 'tabular-nums' }}>
-                                            {formatMoney(aging.vencido30Mas)}
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* 2. Invoices Table Card */}
-                                <div style={{ backgroundColor: 'white', borderRadius: '14px', border: '1px solid #E2E8F0', overflow: 'visible', boxShadow: '0 2px 8px rgba(0, 0, 0, 0.03)' }}>
-                                    {/* Card Header con Sub-toolbar de Filtros Rápidos */}
-                                    <div style={{ padding: '0.75rem 1rem', borderBottom: `1px solid ${THEME.colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem' }}>
-                                        <div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                                <h2 style={{ fontSize: '0.92rem', fontWeight: '900', margin: 0, color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                    <FileText size={15} style={{ color: '#0D7A57' }} /> Facturas y Cuentas por Cobrar
-                                                </h2>
-
-                                                {/* Píldoras de Filtro Rápido */}
-                                                <div style={{ display: 'inline-flex', gap: '3px', backgroundColor: '#F1F5F9', padding: '2px 4px', borderRadius: '6px' }}>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPortfolioStatusFilter('all')}
-                                                        style={{
-                                                            border: 'none',
-                                                            padding: '2px 8px',
-                                                            borderRadius: '4px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: portfolioStatusFilter === 'all' ? '800' : '600',
-                                                            backgroundColor: portfolioStatusFilter === 'all' ? '#0F172A' : 'transparent',
-                                                            color: portfolioStatusFilter === 'all' ? 'white' : '#64748B',
-                                                            cursor: 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px'
-                                                        }}
-                                                    >
-                                                        <span>Todas ({invoices.length})</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPortfolioStatusFilter('al_dia')}
-                                                        style={{
-                                                            border: 'none',
-                                                            padding: '2px 8px',
-                                                            borderRadius: '4px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: portfolioStatusFilter === 'al_dia' ? '800' : '600',
-                                                            backgroundColor: portfolioStatusFilter === 'al_dia' ? '#059669' : 'transparent',
-                                                            color: portfolioStatusFilter === 'al_dia' ? 'white' : '#065F46',
-                                                            cursor: 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px'
-                                                        }}
-                                                    >
-                                                        <CheckCircle2 size={11} />
-                                                        <span>Al Día ({aging.countAlDia})</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPortfolioStatusFilter('vencido_1_15')}
-                                                        style={{
-                                                            border: 'none',
-                                                            padding: '2px 8px',
-                                                            borderRadius: '4px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: portfolioStatusFilter === 'vencido_1_15' ? '800' : '600',
-                                                            backgroundColor: portfolioStatusFilter === 'vencido_1_15' ? '#D97706' : 'transparent',
-                                                            color: portfolioStatusFilter === 'vencido_1_15' ? 'white' : '#92400E',
-                                                            cursor: 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px'
-                                                        }}
-                                                    >
-                                                        <Clock size={11} />
-                                                        <span>1 a 15d ({aging.countVencido1_15})</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPortfolioStatusFilter('vencido_16_30')}
-                                                        style={{
-                                                            border: 'none',
-                                                            padding: '2px 8px',
-                                                            borderRadius: '4px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: portfolioStatusFilter === 'vencido_16_30' ? '800' : '600',
-                                                            backgroundColor: portfolioStatusFilter === 'vencido_16_30' ? '#EA580C' : 'transparent',
-                                                            color: portfolioStatusFilter === 'vencido_16_30' ? 'white' : '#9A3412',
-                                                            cursor: 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px'
-                                                        }}
-                                                    >
-                                                        <AlertTriangle size={11} />
-                                                        <span>16 a 30d ({aging.countVencido16_30})</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPortfolioStatusFilter('vencido_30_mas')}
-                                                        style={{
-                                                            border: 'none',
-                                                            padding: '2px 8px',
-                                                            borderRadius: '4px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: portfolioStatusFilter === 'vencido_30_mas' ? '800' : '600',
-                                                            backgroundColor: portfolioStatusFilter === 'vencido_30_mas' ? '#DC2626' : 'transparent',
-                                                            color: portfolioStatusFilter === 'vencido_30_mas' ? 'white' : '#991B1B',
-                                                            cursor: 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px'
-                                                        }}
-                                                    >
-                                                        <AlertCircle size={11} />
-                                                        <span>&gt; 30d ({aging.countVencido30Mas})</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setPortfolioStatusFilter('paid')}
-                                                        style={{
-                                                            border: 'none',
-                                                            padding: '2px 8px',
-                                                            borderRadius: '4px',
-                                                            fontSize: '0.65rem',
-                                                            fontWeight: portfolioStatusFilter === 'paid' ? '800' : '600',
-                                                            backgroundColor: portfolioStatusFilter === 'paid' ? '#0D7A57' : 'transparent',
-                                                            color: portfolioStatusFilter === 'paid' ? 'white' : '#065F46',
-                                                            cursor: 'pointer',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px'
-                                                        }}
-                                                    >
-                                                        <Check size={11} />
-                                                        <span>Pagadas ({aging.countPaid})</span>
-                                                    </button>
-                                                </div>
-                                            </div>
-                                            <p style={{ margin: '2px 0 0 0', fontSize: '0.72rem', color: THEME.colors.textSecondary, fontWeight: '500' }}>
-                                                Detalle de facturación electrónica emitida y estado de pagos de clientes
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    {/* 3. Tabla Chromium con Thead Sticky en 169px */}
-                                    <div style={{ overflow: 'visible' }}>
-                                        <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left', fontSize: '0.76rem' }}>
-                                            <thead>
-                                                <tr style={{ backgroundColor: '#F8FAFC' }}>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Prefijo & # Factura</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Cliente / Razón Social</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Vencimiento & Plazo</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', textAlign: 'right', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Base Imponible</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', textAlign: 'right', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>IVA</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', textAlign: 'right', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Total Neto</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Estado Cartera</th>
-                                                    <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', textAlign: 'right', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Acciones</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {invoices.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={8} style={{ padding: '2.75rem 1.5rem', textAlign: 'center' }}>
-                                                            <div style={{ maxWidth: '440px', margin: '0 auto' }}>
-                                                                <div style={{ width: '46px', height: '46px', borderRadius: '12px', backgroundColor: '#EAEFEA', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: '#0D7A57', marginBottom: '0.75rem' }}>
-                                                                    <Wallet size={22} />
-                                                                </div>
-                                                                <h3 style={{ fontSize: '1.05rem', fontWeight: '900', color: THEME.colors.textMain, marginBottom: '0.25rem' }}>
-                                                                    No hay facturas emitidas en cartera
-                                                                </h3>
-                                                                <p style={{ color: THEME.colors.textSecondary, fontSize: '0.8rem', margin: 0 }}>
-                                                                    Al generar cortes diarios, las cuentas por cobrar y facturas de venta se gestionarán aquí.
-                                                                </p>
-                                                            </div>
-                                                        </td>
-                                                    </tr>
-                                                ) : filteredInvoices.length === 0 ? (
-                                                    <tr>
-                                                        <td colSpan={8} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B', fontSize: '0.84rem' }}>
-                                                            No se encontraron facturas con los filtros aplicados.
-                                                        </td>
-                                                    </tr>
-                                                ) : paginatedInvoices.map((inv) => {
-                                                    const client = inv.orders?.profiles;
-                                                    const isOverdue = inv.payment_status !== 'paid' && Boolean(inv.due_date) && diffBogotaDays(inv.due_date, portfolioTodayStr) > 0;
-
-                                                    return (
-                                                        <tr key={inv.id} style={{ borderBottom: `1px solid ${THEME.colors.border}`, transition: 'all 0.15s ease' }} onMouseEnter={e => e.currentTarget.style.backgroundColor = '#F8FAFC'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>
-                                                            <td style={{ padding: '0.65rem 0.75rem' }}>
-                                                                <span style={{ fontWeight: '800', color: THEME.colors.textMain, fontVariantNumeric: 'tabular-nums', fontSize: '0.8rem' }}>{inv.invoice_number}</span>
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem' }}>
-                                                                <div style={{ fontWeight: '800', color: THEME.colors.textMain, fontSize: '0.78rem' }}>{client?.company_name || 'Cliente sin nombre'}</div>
-                                                                <div style={{ fontSize: '0.68rem', color: THEME.colors.textSecondary, marginTop: '1px' }}>NIT: {client?.nit || 'N/A'}</div>
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem' }}>
-                                                                <div style={{ fontSize: '0.76rem', fontWeight: '700', color: isOverdue ? '#DC2626' : THEME.colors.textMain }}>{inv.due_date || '---'}</div>
-                                                                <div style={{ fontSize: '0.68rem', color: '#64748B' }}>Plazo: {client?.payment_days || 0} días</div>
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: '600', color: '#334155' }}>
-                                                                {formatMoney(inv.total_base)}
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: '600', color: '#334155' }}>
-                                                                {formatMoney(inv.total_tax)}
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right', fontWeight: '800', color: THEME.colors.textMain, fontVariantNumeric: 'tabular-nums', fontSize: '0.82rem' }}>
-                                                                {formatMoney(inv.total_final)}
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem' }}>
-                                                                {inv.payment_status === 'paid' ? (
-                                                                    <span style={{ backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', padding: '0.14rem 0.45rem', borderRadius: '99px', fontSize: '0.65rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                        <CheckCircle2 size={10} /> PAGADA
-                                                                    </span>
-                                                                ) : isOverdue ? (
-                                                                    <span style={{ backgroundColor: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA', padding: '0.14rem 0.45rem', borderRadius: '99px', fontSize: '0.65rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                        <AlertCircle size={10} /> VENCIDA
-                                                                    </span>
-                                                                ) : (
-                                                                    <span style={{ backgroundColor: '#EFF6FF', color: '#1E40AF', border: '1px solid #BFDBFE', padding: '0.14rem 0.45rem', borderRadius: '99px', fontSize: '0.65rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                        <Clock size={10} /> PENDIENTE
-                                                                    </span>
-                                                                )}
-                                                                {invoiceAdjustmentMap[inv.id] && (
-                                                                    <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
-                                                                        <span style={{ backgroundColor: '#FEF2F2', color: '#B91C1C', border: '1px solid #FCA5A5', padding: '0.12rem 0.42rem', borderRadius: '6px', fontSize: '0.63rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                            <AlertCircle size={10} /> Factura desfasada (editado)
-                                                                        </span>
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={async () => {
-                                                                                const alertInfo = invoiceAdjustmentMap[inv.id];
-                                                                                if (!alertInfo?.orderIds?.length) return;
-                                                                                try {
-                                                                                    const { data: sessionData } = await supabase.auth.getSession();
-                                                                                    const token = sessionData?.session?.access_token;
-                                                                                    const res = await fetch('/api/orders/clear-reprint-flag', {
-                                                                                        method: 'POST',
-                                                                                        headers: {
-                                                                                            'Content-Type': 'application/json',
-                                                                                            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                                                                                        },
-                                                                                        body: JSON.stringify({ orderIds: alertInfo.orderIds, flag: 'invoice_adjustment' }),
-                                                                                    });
-                                                                                    if (res.ok) {
-                                                                                        setInvoiceAdjustmentMap(prev => {
-                                                                                            const next = { ...prev };
-                                                                                            delete next[inv.id];
-                                                                                            return next;
-                                                                                        });
-                                                                                        void fetchData(true);
-                                                                                    }
-                                                                                } catch (e) {
-                                                                                    console.error('Error resolviendo alerta de factura desfasada:', e);
-                                                                                }
-                                                                            }}
-                                                                            style={{ backgroundColor: '#FFFFFF', color: '#991B1B', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '2px 6px', fontSize: '0.62rem', fontWeight: '800', cursor: 'pointer' }}
-                                                                        >
-                                                                            Marcar resuelto
-                                                                        </button>
-                                                                    </div>
-                                                                )}
-                                                            </td>
-                                                            <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>
-                                                                {inv.payment_status !== 'paid' && (
-                                                                    <button
-                                                                        onClick={() => {
-                                                                            setPortfolioViewMode('ledger');
-                                                                            showToast({
-                                                                                type: 'info',
-                                                                                message: `Usa "+ Registrar Recaudo" en Libro Mayor para cruzar la factura ${inv.invoice_number}.`,
-                                                                            });
-                                                                        }}
-                                                                        style={{
-                                                                            backgroundColor: '#0D7A57',
-                                                                            color: 'white',
-                                                                            border: 'none',
-                                                                            padding: '0.36rem 0.75rem',
-                                                                            borderRadius: '7px',
-                                                                            fontWeight: '800',
-                                                                            fontSize: '0.72rem',
-                                                                            cursor: 'pointer',
-                                                                            display: 'inline-flex',
-                                                                            alignItems: 'center',
-                                                                            gap: '4px'
-                                                                        }}
-                                                                    >
-                                                                        <CreditCard size={12} /> Registrar Pago
-                                                                    </button>
-                                                                )}
-                                                            </td>
-                                                        </tr>
-                                                    );
-                                                })}
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                    {filteredInvoices.length > 0 && (
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', padding: '0.7rem 1rem', borderTop: `1px solid ${THEME.colors.border}`, backgroundColor: '#F8FAFC', fontSize: '0.76rem', color: THEME.colors.textSecondary }}>
-                                            <div>
-                                                Mostrando <strong>{((safePortfolioPage - 1) * portfolioPageSize) + 1}–{Math.min(safePortfolioPage * portfolioPageSize, filteredInvoices.length)}</strong> de <strong>{filteredInvoices.length}</strong> facturas
-                                            </div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: '700' }}>
-                                                    Filas:
-                                                    <select
-                                                        value={portfolioPageSize}
-                                                        onChange={(e) => setPortfolioPageSize(Number(e.target.value) === 100 ? 100 : 50)}
-                                                        style={{ padding: '0.25rem 0.45rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: 'white', color: THEME.colors.textMain, fontWeight: '700', fontSize: '0.75rem' }}
-                                                    >
-                                                        <option value={50}>50</option>
-                                                        <option value={100}>100</option>
-                                                    </select>
-                                                </label>
-                                                <button
-                                                    type="button"
-                                                    disabled={safePortfolioPage <= 1}
-                                                    onClick={() => setPortfolioPage(p => Math.max(1, p - 1))}
-                                                    style={{ padding: '0.3rem 0.65rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: safePortfolioPage <= 1 ? '#F1F5F9' : 'white', color: safePortfolioPage <= 1 ? '#94A3B8' : THEME.colors.textMain, fontWeight: '700', cursor: safePortfolioPage <= 1 ? 'not-allowed' : 'pointer', fontSize: '0.75rem' }}
-                                                >
-                                                    Anterior
-                                                </button>
-                                                <span style={{ fontWeight: '800', color: THEME.colors.textMain }}>
-                                                    Página {safePortfolioPage} de {portfolioTotalPages}
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    disabled={safePortfolioPage >= portfolioTotalPages}
-                                                    onClick={() => setPortfolioPage(p => Math.min(portfolioTotalPages, p + 1))}
-                                                    style={{ padding: '0.3rem 0.65rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: safePortfolioPage >= portfolioTotalPages ? '#F1F5F9' : 'white', color: safePortfolioPage >= portfolioTotalPages ? '#94A3B8' : THEME.colors.textMain, fontWeight: '700', cursor: safePortfolioPage >= portfolioTotalPages ? 'not-allowed' : 'pointer', fontSize: '0.75rem' }}
-                                                >
-                                                    Siguiente
-                                                </button>
-                                            </div>
-                                        </div>
-                                    )}
-                                </div>
-                                </>
-                                )}
-                            </>
-                        ) : (
-                            /* Dossiers Sub-tab View */
-                            <div style={{ backgroundColor: 'white', borderRadius: '14px', border: '1px solid #E2E8F0', overflow: 'visible', boxShadow: '0 2px 8px rgba(0, 0, 0, 0.03)' }}>
-                                <div style={{ padding: '0.75rem 1rem', borderBottom: `1px solid ${THEME.colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.6rem' }}>
-                                    <div>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                            <h2 style={{ fontSize: '0.92rem', fontWeight: '900', margin: 0, color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                <FileSignature size={15} style={{ color: '#0D7A57' }} /> Fichas de Conocimiento y Pagarés B2B
-                                            </h2>
-                                            
-                                            {/* Píldoras de Filtro Rápido */}
-                                            <div style={{ display: 'inline-flex', gap: '3px', backgroundColor: '#F1F5F9', padding: '2px 4px', borderRadius: '6px' }}>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setDossierStatusFilter('all')}
-                                                    style={{
-                                                        border: 'none',
-                                                        padding: '2px 8px',
-                                                        borderRadius: '4px',
-                                                        fontSize: '0.65rem',
-                                                        fontWeight: dossierStatusFilter === 'all' ? '800' : '600',
-                                                        backgroundColor: dossierStatusFilter === 'all' ? '#0F172A' : 'transparent',
-                                                        color: dossierStatusFilter === 'all' ? 'white' : '#64748B',
-                                                        cursor: 'pointer',
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px'
-                                                    }}
-                                                >
-                                                    <span>Todos ({b2bClients.length})</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setDossierStatusFilter('aprobado')}
-                                                    style={{
-                                                        border: 'none',
-                                                        padding: '2px 8px',
-                                                        borderRadius: '4px',
-                                                        fontSize: '0.65rem',
-                                                        fontWeight: dossierStatusFilter === 'aprobado' ? '800' : '600',
-                                                        backgroundColor: dossierStatusFilter === 'aprobado' ? '#059669' : 'transparent',
-                                                        color: dossierStatusFilter === 'aprobado' ? 'white' : '#065F46',
-                                                        cursor: 'pointer',
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px'
-                                                    }}
-                                                >
-                                                    <CheckCircle2 size={11} />
-                                                    <span>Aprobados ({dossierCounts.aprobados})</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setDossierStatusFilter('radicado')}
-                                                    style={{
-                                                        border: 'none',
-                                                        padding: '2px 8px',
-                                                        borderRadius: '4px',
-                                                        fontSize: '0.65rem',
-                                                        fontWeight: dossierStatusFilter === 'radicado' ? '800' : '600',
-                                                        backgroundColor: dossierStatusFilter === 'radicado' ? '#D97706' : 'transparent',
-                                                        color: dossierStatusFilter === 'radicado' ? 'white' : '#92400E',
-                                                        cursor: 'pointer',
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px'
-                                                    }}
-                                                >
-                                                    <Clock size={11} />
-                                                    <span>Radicados ({dossierCounts.radicados})</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setDossierStatusFilter('pendiente')}
-                                                    style={{
-                                                        border: 'none',
-                                                        padding: '2px 8px',
-                                                        borderRadius: '4px',
-                                                        fontSize: '0.65rem',
-                                                        fontWeight: dossierStatusFilter === 'pendiente' ? '800' : '600',
-                                                        backgroundColor: dossierStatusFilter === 'pendiente' ? '#64748B' : 'transparent',
-                                                        color: dossierStatusFilter === 'pendiente' ? 'white' : '#475569',
-                                                        cursor: 'pointer',
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px'
-                                                    }}
-                                                >
-                                                    <AlertCircle size={11} />
-                                                    <span>Pendientes ({dossierCounts.pendientes})</span>
-                                                </button>
-                                            </div>
-                                        </div>
-                                        <p style={{ margin: '2px 0 0 0', fontSize: '0.72rem', color: THEME.colors.textSecondary, fontWeight: '500' }}>
-                                            Gestión de límites de crédito, cupos solicitados y pagarés en blanco
-                                        </p>
-                                    </div>
-                                </div>
-
-                                <div style={{ overflow: 'visible' }}>
-                                    <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left', fontSize: '0.76rem' }}>
-                                        <thead>
-                                            <tr style={{ backgroundColor: '#F8FAFC' }}>
-                                                <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Cliente / Razón Social</th>
-                                                <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>NIT</th>
-                                                <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Límite de Crédito</th>
-                                                <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Estado Ficha</th>
-                                                <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Cupo Solicitado</th>
-                                                <th style={{ position: 'sticky', top: `${85 + billingDockHeight}px`, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `2px solid ${THEME.colors.border}`, padding: '0.5rem 0.75rem', textAlign: 'right', fontSize: '0.62rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Acciones</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {filteredDossiers.length === 0 ? (
-                                                <tr>
-                                                    <td colSpan={6} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B', fontSize: '0.84rem' }}>
-                                                        No se encontraron expedientes B2B con los criterios seleccionados.
-                                                    </td>
-                                                </tr>
-                                            ) : filteredDossiers.map((client) => {
-                                                const dossier = dossiersDataMap[client.id];
-                                                const hasDossier = !!dossier;
-                                                const statusText = hasDossier ? (Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 ? 'APROBADO' : 'RADICADO') : 'PENDIENTE';
-                                                const statusColor = statusText === 'APROBADO' ? '#ECFDF5' : statusText === 'RADICADO' ? '#FFFBEB' : '#F1F5F9';
-                                                const statusTextColor = statusText === 'APROBADO' ? '#065F46' : statusText === 'RADICADO' ? '#92400E' : '#475569';
-                                                const statusBorder = statusText === 'APROBADO' ? '#A7F3D0' : statusText === 'RADICADO' ? '#FDE68A' : '#CBD5E1';
-                                                const StatusIcon = statusText === 'APROBADO' ? CheckCircle2 : statusText === 'RADICADO' ? Clock : AlertCircle;
-
-                                                return (
-                                                    <tr key={client.id} style={{ borderBottom: `1px solid ${THEME.colors.border}`, transition: 'all 0.15s ease' }} onMouseEnter={e => e.currentTarget.style.backgroundColor = '#F8FAFC'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>
-                                                        <td style={{ padding: '0.65rem 0.75rem' }}>
-                                                            <div style={{ fontWeight: '800', color: THEME.colors.textMain, fontSize: '0.78rem' }}>{client.company_name || 'Sin nombre'}</div>
-                                                            <div style={{ fontSize: '0.68rem', color: THEME.colors.textSecondary, marginTop: '1px' }}>{client.razon_social || client.company_name}</div>
-                                                        </td>
-                                                        <td style={{ padding: '0.65rem 0.75rem', fontVariantNumeric: 'tabular-nums', fontWeight: '600', color: '#334155' }}>
-                                                            {client.nit || 'N/A'}
-                                                        </td>
-                                                        <td style={{ padding: '0.65rem 0.75rem', fontVariantNumeric: 'tabular-nums', fontWeight: '800', color: '#0F172A' }}>
-                                                            {hasDossier && Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 
-                                                                ? formatMoney(Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0)) 
-                                                                : 'Sin cupo'}
-                                                        </td>
-                                                        <td style={{ padding: '0.65rem 0.75rem' }}>
-                                                            <span style={{ backgroundColor: statusColor, color: statusTextColor, border: `1px solid ${statusBorder}`, padding: '0.14rem 0.45rem', borderRadius: '99px', fontSize: '0.65rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                <StatusIcon size={10} /> {statusText}
-                                                            </span>
-                                                        </td>
-                                                        <td style={{ padding: '0.65rem 0.75rem', fontVariantNumeric: 'tabular-nums', fontWeight: '700', color: '#334155' }}>
-                                                            {hasDossier ? formatMoney(dossier.cupo_solicitado) : 'N/A'}
-                                                        </td>
-                                                        <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>
-                                                            <button
-                                                                onClick={() => handleOpenDossierModal(client)}
-                                                                style={{ backgroundColor: 'white', border: '1px solid #CBD5E1', padding: '0.35rem 0.7rem', borderRadius: '7px', fontWeight: '700', fontSize: '0.72rem', cursor: 'pointer', marginRight: '0.4rem', transition: 'all 0.15s', display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#334155' }}
-                                                                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#F8FAFC'}
-                                                                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'white'}
-                                                            >
-                                                                <Edit2 size={12} /> Editar
-                                                            </button>
-                                                            {hasDossier && (
-                                                                <a
-                                                                    href={`/admin/commercial/billing/print-credit/${client.id}`}
-                                                                    target="_blank"
-                                                                    rel="noreferrer"
-                                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: 'white', padding: '0.35rem 0.7rem', borderRadius: '7px', fontWeight: '800', fontSize: '0.72rem', textDecoration: 'none', transition: 'all 0.15s', boxShadow: '0 2px 6px rgba(13, 122, 87, 0.2)' }}
-                                                                >
-                                                                    <Printer size={12} /> Imprimir
-                                                                </a>
-                                                            )}
-                                                        </td>
-                                                    </tr>
-                                                );
-                                            })}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </div>
-                        )}
-                    </div>
-                )}
-
                 {/* CONFIGURATION SUBMODULE */}
                 {activeTab === 'configuration' && (
                     <div style={{ maxWidth: '960px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
@@ -9367,13 +8225,15 @@ export default function BillingDashboard() {
                                         Configuración centralizada de prefijos, consecutivos y rangos de resolución
                                     </p>
                                 </div>
-                                <button
-                                    type="submit"
-                                    disabled={savingConfig}
-                                    style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.45rem 1.1rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px', boxShadow: '0 2px 6px rgba(13, 122, 87, 0.25)' }}
-                                >
-                                    <FileCheck size={14} /> {savingConfig ? 'Guardando...' : 'Guardar Parámetros'}
-                                </button>
+                                {canEditConfig && (
+                                    <button
+                                        type="submit"
+                                        disabled={savingConfig}
+                                        style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.45rem 1.1rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px', boxShadow: '0 2px 6px rgba(13, 122, 87, 0.25)' }}
+                                    >
+                                        <FileCheck size={14} /> {savingConfig ? 'Guardando...' : 'Guardar Parámetros'}
+                                    </button>
+                                )}
                             </div>
 
                             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.2rem' }}>
@@ -9382,6 +8242,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="text"
                                         value={invoicePrefix}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setInvoicePrefix(e.target.value.toUpperCase())}
                                         style={{ ...inputStyle, fontWeight: '800' }}
                                         placeholder="Ej: SETT"
@@ -9391,7 +8252,7 @@ export default function BillingDashboard() {
                                 <div>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                         <label style={labelStyle}>Próximo Consecutivo Factura (Solo lectura • Motor BD)</label>
-                                        {hasConfigAccess && (
+                                        {canEditConfig && (
                                             <button
                                                 type="button"
                                                 onClick={() => openSequenceOverrideModal('invoice')}
@@ -9422,6 +8283,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="text"
                                         value={ncPrefix}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setNcPrefix(e.target.value.toUpperCase())}
                                         style={{ ...inputStyle, fontWeight: '800' }}
                                         placeholder="Ej: NC"
@@ -9431,7 +8293,7 @@ export default function BillingDashboard() {
                                 <div>
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                                         <label style={labelStyle}>Próximo Consecutivo Nota Crédito (Solo lectura • Motor BD)</label>
-                                        {hasConfigAccess && (
+                                        {canEditConfig && (
                                             <button
                                                 type="button"
                                                 onClick={() => openSequenceOverrideModal('creditNote')}
@@ -9462,6 +8324,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="text"
                                         value={resolutionNumber}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setResolutionNumber(e.target.value)}
                                         style={inputStyle}
                                         placeholder="Ej: 18764000001"
@@ -9472,6 +8335,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="date"
                                         value={resolutionDate}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setResolutionDate(e.target.value)}
                                         style={inputStyle}
                                     />
@@ -9481,6 +8345,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="number"
                                         value={rangeFrom}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setRangeFrom(Number(e.target.value))}
                                         style={inputStyle}
                                     />
@@ -9490,6 +8355,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="number"
                                         value={rangeTo}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setRangeTo(Number(e.target.value))}
                                         style={inputStyle}
                                     />
@@ -9499,6 +8365,7 @@ export default function BillingDashboard() {
                                     <input
                                         type="text"
                                         value={woClassification}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setWoClassification(e.target.value)}
                                         style={{ ...inputStyle, fontWeight: '700' }}
                                         placeholder="Dejar vacío para plantilla estándar (recomendado)"
@@ -9510,22 +8377,12 @@ export default function BillingDashboard() {
                                     <input
                                         type="text"
                                         value={woWarehouse}
+                                        disabled={!canEditConfig}
                                         onChange={(e) => setWoWarehouse(e.target.value)}
                                         style={{ ...inputStyle, fontWeight: '700' }}
                                         placeholder="Ej: Principal"
                                         title="Nombre exacto con el que está creada la bodega en World Office Desktop"
                                     />
-                                </div>
-                                <div>
-                                    <label style={labelStyle}>Control Mora y Cupo B2B</label>
-                                    <select
-                                        value={creditGuardMode}
-                                        onChange={(e) => setCreditGuardMode(e.target.value === 'block' ? 'block' : 'alert')}
-                                        style={{ ...inputStyle, fontWeight: '700' }}
-                                    >
-                                        <option value="alert">Alerta preventiva (permite continuar)</option>
-                                        <option value="block">Bloqueo duro por mora/cupo</option>
-                                    </select>
                                 </div>
                             </div>
                         </form>
@@ -9559,6 +8416,7 @@ export default function BillingDashboard() {
                                             <button
                                                 key={preset.value}
                                                 type="button"
+                                                disabled={!canEditConfig}
                                                 onClick={() => setGraceMinutes(preset.value)}
                                                 style={{
                                                     backgroundColor: graceMinutes === preset.value ? '#0D7A57' : '#F8FAFC',
@@ -9568,7 +8426,8 @@ export default function BillingDashboard() {
                                                     borderRadius: '8px',
                                                     fontWeight: '800',
                                                     fontSize: '0.74rem',
-                                                    cursor: 'pointer',
+                                                    cursor: canEditConfig ? 'pointer' : 'not-allowed',
+                                                    opacity: !canEditConfig ? 0.65 : 1,
                                                     transition: 'all 0.15s ease'
                                                 }}
                                             >
@@ -9585,6 +8444,7 @@ export default function BillingDashboard() {
                                             <input
                                                 type="number"
                                                 value={graceMinutes}
+                                                disabled={!canEditConfig}
                                                 onChange={(e) => setGraceMinutes(Math.max(0, parseInt(e.target.value) || 0))}
                                                 style={{ ...inputStyle, fontWeight: '800' }}
                                                 min="0"
@@ -9599,6 +8459,7 @@ export default function BillingDashboard() {
                                             <input
                                                 type="time"
                                                 value={cutCloseTime}
+                                                disabled={!canEditConfig}
                                                 onChange={(e) => setCutCloseTime(e.target.value || '17:00')}
                                                 style={{ ...inputStyle, fontWeight: '800' }}
                                             />
@@ -9620,7 +8481,7 @@ export default function BillingDashboard() {
 
                 {/* CADENA & RADIAN RECONCILIATION SUBMODULE */}
                 {activeTab === 'cadena_radian' && (
-                    <CadenaRadianReconciliationSubmodule onSyncComplete={fetchData} />
+                    <CadenaRadianReconciliationSubmodule onSyncComplete={fetchData} canEdit={canEditRadian} />
                 )}
 
                 {/* CUT PREVIEW MODAL */}
@@ -11879,6 +10740,7 @@ export default function BillingDashboard() {
                 onClose={() => setIsOverweightModalOpen(false)}
                 selectedDate={selectedBillingDate === 'all' ? undefined : selectedBillingDate}
                 onUpdated={() => fetchData()}
+                canEdit={canEditOverweight}
             />
 
             {/* MODAL DE CONFIRMACIÓN PREVIA A UNIFICAR EN 1 SOLA FACTURA (ESCENARIO 472) */}

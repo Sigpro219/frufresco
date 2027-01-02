@@ -103,7 +103,7 @@ export default function CreditPrintPage() {
                         No se encontró ningún registro para el cliente con ID "{id}". Verifica el identificador o regresa a la mesa de cartera.
                     </p>
                     <Link
-                        href="/admin/commercial/billing"
+                        href="/admin/commercial/portfolio?tab=dossiers"
                         style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -118,7 +118,7 @@ export default function CreditPrintPage() {
                             boxShadow: '0 2px 6px rgba(13,122,87,0.25)'
                         }}
                     >
-                        <ArrowLeft size={16} /> Volver a Facturación y Cartera
+                        <ArrowLeft size={16} /> Volver a Cartera
                     </Link>
                 </div>
             </div>
@@ -369,7 +369,7 @@ export default function CreditPrintPage() {
             <div className="no-print" style={{ position: 'fixed', top: 0, left: 0, right: 0, backgroundColor: '#f8f9fa', borderBottom: '2px solid #0D7A57', padding: '8px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 2000, boxShadow: '0 2px 10px rgba(0,0,0,0.1)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
                     <Link 
-                        href="/admin/commercial/billing"
+                        href="/admin/commercial/portfolio?tab=dossiers"
                         style={{
                             display: 'inline-flex',
                             alignItems: 'center',
@@ -384,9 +384,9 @@ export default function CreditPrintPage() {
                             backgroundColor: '#FFFFFF',
                             transition: 'all 0.15s ease'
                         }}
-                        title="Regresar a la Mesa de Facturación y Cartera"
+                        title="Regresar a la Mesa de Cartera & Crédito"
                     >
-                        <ArrowLeft size={14} /> Facturación
+                        <ArrowLeft size={14} /> Cartera
                     </Link>
                     <h3 style={{ margin: 0, fontFamily: 'sans-serif', fontSize: '13px', color: '#333' }}>
                         Documentos de Crédito - <b>{isBlankMode ? 'Expediente Vacío' : client.company_name}</b>

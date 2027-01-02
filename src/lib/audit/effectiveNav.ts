@@ -1,4 +1,9 @@
 import { checkUserPermission, type PermissionProfileLike, type RoleConfigLike } from '@/lib/auth/permissionUtils';
+import {
+    BILLING_VIEW_KEYS,
+    PORTFOLIO_VIEW_KEYS,
+    checkBillingPermission,
+} from '@/lib/billing/billingPermissions';
 
 export interface EffectiveNavItem {
     id: string;
@@ -22,7 +27,12 @@ export function resolveEffectiveNavItems(
 
     if (has('admin.orders')) items.push({ id: 'admin.orders', label: 'Pedidos', href: '/admin/orders/loading', group: 'admin' });
     if (has('admin.commercial')) items.push({ id: 'admin.commercial', label: 'Comercial', href: '/admin/commercial', group: 'admin' });
-    if (has('admin.commercial.billing')) items.push({ id: 'admin.commercial.billing', label: 'Facturación', href: '/admin/commercial/billing', group: 'admin' });
+    if (BILLING_VIEW_KEYS.some((k) => checkBillingPermission(profile, k, rolesConfig))) {
+        items.push({ id: 'admin.commercial.billing', label: 'Facturación', href: '/admin/commercial/billing', group: 'admin' });
+    }
+    if (PORTFOLIO_VIEW_KEYS.some((k) => checkBillingPermission(profile, k, rolesConfig))) {
+        items.push({ id: 'admin.commercial.portfolio', label: 'Cartera', href: '/admin/commercial/portfolio', group: 'admin' });
+    }
     if (has('admin.commercial.inventory')) items.push({ id: 'admin.commercial.inventory', label: 'Inventarios', href: '/admin/commercial/inventory', group: 'admin' });
     if (has('admin.procurement')) items.push({ id: 'admin.procurement', label: 'Tesorería', href: '/admin/procurement', group: 'admin' });
     if (has('admin.transport.view')) items.push({ id: 'admin.transport', label: 'Transporte', href: '/admin/transport', group: 'admin' });

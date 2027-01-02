@@ -1,7 +1,19 @@
 import { checkUserPermission, type PermissionProfileLike, type RoleConfigLike } from '@/lib/auth/permissionUtils';
+import {
+  BILLING_LEGACY_TOKENS,
+  BILLING_SUBPROCESS_KEYS,
+  PORTFOLIO_SUBPROCESS_KEYS,
+  checkBillingPermission,
+} from '@/lib/billing/billingPermissions';
 
-export type MatrixRowKind = 'view_edit' | 'view_edit_approve' | 'toggle' | 'sysadmin_only';
+export type MatrixRowKind =
+  | 'view_edit'
+  | 'view_edit_approve'
+  | 'toggle'
+  | 'subprocesses_view_edit'
+  | 'sysadmin_only';
 export type MatrixAccessLevel = 'none' | 'view' | 'edit' | 'approve' | 'access';
+export type SubprocessAccessLevel = 'none' | 'view' | 'edit';
 
 export interface MatrixSubScope {
   id: string;
@@ -25,9 +37,11 @@ export interface MatrixRowDefinition {
 export interface EvaluatedMatrixRow {
   level: MatrixAccessLevel;
   activeSubScopes: string[];
+  subScopeLevels?: Record<string, SubprocessAccessLevel>;
   isCustomized: boolean;
   roleLevel: MatrixAccessLevel;
   roleSubScopes: string[];
+  roleSubScopeLevels?: Record<string, SubprocessAccessLevel>;
   expiresAtIso: string | null;
   sourceKind: 'role' | 'custom' | 'pending' | 'none';
 }
@@ -125,14 +139,30 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
   {
     id: 'admin.commercial.billing',
     area: '3. Comercial y Finanzas',
-    label: 'Facturación y Cartera',
-    description: 'Cortes de facturación, cartera y configuración de crédito.',
-    kind: 'toggle',
-    baseKey: 'admin.commercial.billing',
+    label: 'Facturación',
+    description: 'Cortes de facturación, conciliación Cadena/RADIAN, excedentes de báscula y configuración fiscal.',
+    kind: 'subprocesses_view_edit',
+    baseKey: 'admin.commercial.billing.invoicing',
+    emitBaseKeyWhenAllSelected: false,
     subScopes: [
-      { id: 'admin.commercial.billing.invoicing', label: 'Facturación' },
-      { id: 'admin.commercial.billing.portfolio', label: 'Cartera' },
-      { id: 'admin.commercial.billing.config', label: 'Config. Crédito' },
+      { id: BILLING_SUBPROCESS_KEYS.operations, label: 'Operación & Cortes' },
+      { id: BILLING_SUBPROCESS_KEYS.radian, label: 'Conciliación Cadena & RADIAN' },
+      { id: BILLING_SUBPROCESS_KEYS.overweight, label: 'Excedentes Báscula' },
+      { id: BILLING_SUBPROCESS_KEYS.config, label: 'Configuración Fiscal (DIAN/WO)' },
+    ],
+  },
+  {
+    id: 'admin.commercial.portfolio',
+    area: '3. Comercial y Finanzas',
+    label: 'Cartera & Crédito',
+    description: 'Libro mayor, recaudos, edades de cartera, fichas B2B y política de mora/cupo.',
+    kind: 'subprocesses_view_edit',
+    baseKey: 'admin.commercial.billing.portfolio',
+    emitBaseKeyWhenAllSelected: false,
+    subScopes: [
+      { id: PORTFOLIO_SUBPROCESS_KEYS.ledger, label: 'Libro Mayor, Recaudos & Edades' },
+      { id: PORTFOLIO_SUBPROCESS_KEYS.dossiers, label: 'Fichas B2B & Cupos' },
+      { id: PORTFOLIO_SUBPROCESS_KEYS.creditPolicy, label: 'Política Mora y Cupo B2B' },
     ],
   },
   {
@@ -353,15 +383,24 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
   },
 ];
 
-const MATRIX_MANAGED_KEYS = new Set<string>(
-  PERMISSION_MATRIX_ROWS.flatMap((row) => [
+const MATRIX_MANAGED_KEYS = new Set<string>([
+  'admin.commercial.billing',
+  'admin.commercial.billing.invoicing',
+  'admin.commercial.billing.portfolio',
+  'admin.commercial.billing.config',
+  ...BILLING_LEGACY_TOKENS,
+  ...PERMISSION_MATRIX_ROWS.flatMap((row) => [
     row.baseKey,
     ...(row.viewKey ? [row.viewKey] : []),
     ...(row.editKey ? [row.editKey] : []),
     ...(row.approveKey ? [row.approveKey] : []),
-    ...(row.subScopes ? row.subScopes.map((s) => s.id) : []),
-  ])
-);
+    ...(row.subScopes
+      ? row.subScopes.flatMap((s) =>
+          row.kind === 'subprocesses_view_edit' ? [s.id, `${s.id}.view`, `${s.id}.edit`] : [s.id]
+        )
+      : []),
+  ]),
+]);
 
 const UNTIL_REGEX = /(?:#until:|#exp:|@until:|#expires:)([0-9T:\-\.Z\+]+)/i;
 
@@ -414,11 +453,15 @@ export function extractPassthroughTokens(perms: string[] | null | undefined): st
 function findRowCustomExpiry(row: MatrixRowDefinition, customPerms: string[] | null | undefined): string | null {
   if (!Array.isArray(customPerms) || customPerms.length === 0) return null;
   const rowKeys = new Set<string>([
-    row.baseKey,
+    ...(row.kind === 'subprocesses_view_edit' ? [] : [row.baseKey]),
     ...(row.viewKey ? [row.viewKey] : []),
     ...(row.editKey ? [row.editKey] : []),
     ...(row.approveKey ? [row.approveKey] : []),
-    ...(row.subScopes ? row.subScopes.map((s) => s.id) : []),
+    ...(row.subScopes
+      ? row.subScopes.flatMap((s) =>
+          row.kind === 'subprocesses_view_edit' ? [s.id, `${s.id}.view`, `${s.id}.edit`] : [s.id]
+        )
+      : []),
   ]);
   for (const token of customPerms) {
     if (!token || isTokenExpired(token)) continue;
@@ -437,7 +480,7 @@ function getChildRowBaseKeys(row: MatrixRowDefinition): string[] {
     .filter((other) => other.id !== row.id && other.baseKey.startsWith(prefix))
     .map((other) => other.baseKey);
   if (row.id === 'admin.commercial') {
-    children.push('admin.commercial.clients');
+    children.push('admin.commercial.billing', 'admin.commercial.clients', ...BILLING_LEGACY_TOKENS);
   }
   return children;
 }
@@ -475,10 +518,32 @@ function getRowEffectiveState(
   row: MatrixRowDefinition,
   profile: PermissionProfileLike,
   rolesConfig: RoleConfigLike[]
-): { level: MatrixAccessLevel; subScopes: string[] } {
+): { level: MatrixAccessLevel; subScopes: string[]; subScopeLevels?: Record<string, SubprocessAccessLevel> } {
   if (row.kind === 'sysadmin_only') {
     const isAdmin = ['admin', 'sys_admin'].includes(String(profile.role || '').trim().toLowerCase());
     return { level: isAdmin ? 'access' : 'none', subScopes: [] };
+  }
+
+  if (row.kind === 'subprocesses_view_edit') {
+    const subScopeLevels: Record<string, SubprocessAccessLevel> = {};
+    const activeSubScopes: string[] = [];
+    for (const sub of row.subScopes || []) {
+      const evalFn = sub.id.startsWith('admin.commercial.billing.') ? checkBillingPermission : checkUserPermission;
+      if (evalFn(profile, `${sub.id}.edit`, rolesConfig)) {
+        subScopeLevels[sub.id] = 'edit';
+        activeSubScopes.push(sub.id);
+      } else if (evalFn(profile, `${sub.id}.view`, rolesConfig)) {
+        subScopeLevels[sub.id] = 'view';
+        activeSubScopes.push(sub.id);
+      } else {
+        subScopeLevels[sub.id] = 'none';
+      }
+    }
+    return {
+      level: activeSubScopes.length > 0 ? 'access' : 'none',
+      subScopes: activeSubScopes,
+      subScopeLevels,
+    };
   }
 
   if (row.kind === 'view_edit_approve') {
@@ -521,8 +586,13 @@ export function evaluateMatrixRow(
   const sameScopes =
     effective.subScopes.length === roleOnly.subScopes.length &&
     effective.subScopes.every((s) => roleOnly.subScopes.includes(s));
+  const sameSubLevels =
+    row.kind !== 'subprocesses_view_edit' ||
+    (row.subScopes || []).every(
+      (s) => (effective.subScopeLevels?.[s.id] ?? 'none') === (roleOnly.subScopeLevels?.[s.id] ?? 'none')
+    );
 
-  const isCustomized = !(sameLevel && sameScopes);
+  const isCustomized = !(sameLevel && sameScopes && sameSubLevels);
   const expiresAtIso = isCustomized ? findRowCustomExpiry(row, profile.custom_permissions) : null;
   const sourceKind: EvaluatedMatrixRow['sourceKind'] = pendingRowIds?.has(row.id)
     ? 'pending'
@@ -535,8 +605,10 @@ export function evaluateMatrixRow(
   return {
     level: effective.level,
     activeSubScopes: effective.subScopes,
+    subScopeLevels: effective.subScopeLevels,
     roleLevel: roleOnly.level,
     roleSubScopes: roleOnly.subScopes,
+    roleSubScopeLevels: roleOnly.subScopeLevels,
     isCustomized,
     expiresAtIso,
     sourceKind,
@@ -586,6 +658,23 @@ function getKeysForRowState(
   return { allows, denies: unselected };
 }
 
+function resolveTargetSubScopeLevels(
+  row: MatrixRowDefinition,
+  nextLevel: MatrixAccessLevel,
+  currentSubLevels?: Record<string, SubprocessAccessLevel>,
+  nextSubScopeLevels?: Record<string, SubprocessAccessLevel>
+): Record<string, SubprocessAccessLevel> {
+  const result: Record<string, SubprocessAccessLevel> = {};
+  for (const sub of row.subScopes || []) {
+    if (nextSubScopeLevels) {
+      result[sub.id] = nextSubScopeLevels[sub.id] ?? currentSubLevels?.[sub.id] ?? 'none';
+    } else {
+      result[sub.id] = nextLevel === 'access' ? 'edit' : 'none';
+    }
+  }
+  return result;
+}
+
 export function applyMatrixRowChange(params: {
   currentCustomPerms: string[];
   role: string;
@@ -593,8 +682,9 @@ export function applyMatrixRowChange(params: {
   row: MatrixRowDefinition;
   nextLevel: MatrixAccessLevel;
   nextSubScopes?: string[];
+  nextSubScopeLevels?: Record<string, SubprocessAccessLevel>;
 }): string[] {
-  const { currentCustomPerms, role, rolesConfig, row, nextLevel, nextSubScopes = [] } = params;
+  const { currentCustomPerms, role, rolesConfig, row, nextLevel, nextSubScopes = [], nextSubScopeLevels } = params;
   const passthrough = extractPassthroughTokens(currentCustomPerms);
   const currentProfile: PermissionProfileLike = { role, custom_permissions: currentCustomPerms };
   const roleBaseProfile: PermissionProfileLike = { role, custom_permissions: [] };
@@ -604,12 +694,39 @@ export function applyMatrixRowChange(params: {
   for (const r of PERMISSION_MATRIX_ROWS) {
     if (r.kind === 'sysadmin_only') continue;
 
+    const currentState = getRowEffectiveState(r, currentProfile, rolesConfig);
+    const roleState = getRowEffectiveState(r, roleBaseProfile, rolesConfig);
+
+    if (r.kind === 'subprocesses_view_edit') {
+      const targetSubLevels =
+        r.id === row.id
+          ? resolveTargetSubScopeLevels(r, nextLevel, currentState.subScopeLevels, nextSubScopeLevels)
+          : (currentState.subScopeLevels || {});
+      const roleSubLevels = roleState.subScopeLevels || {};
+
+      for (const sub of r.subScopes || []) {
+        const targetLvl: SubprocessAccessLevel = targetSubLevels[sub.id] ?? 'none';
+        const roleLvl: SubprocessAccessLevel = roleSubLevels[sub.id] ?? 'none';
+        if (targetLvl === roleLvl) continue;
+
+        if (targetLvl === 'edit') {
+          if (roleLvl === 'none') diffTokens.push(`+${sub.id}.view`);
+          diffTokens.push(`+${sub.id}.edit`);
+        } else if (targetLvl === 'view') {
+          if (roleLvl === 'none') diffTokens.push(`+${sub.id}.view`);
+          if (roleLvl === 'edit') diffTokens.push(`-${sub.id}.edit`);
+        } else {
+          // targetLvl === 'none' y roleLvl !== 'none'
+          diffTokens.push(`-${sub.id}`, `-${sub.id}.view`, `-${sub.id}.edit`);
+        }
+      }
+      continue;
+    }
+
     const targetState =
       r.id === row.id
         ? { level: nextLevel, subScopes: nextSubScopes }
-        : getRowEffectiveState(r, currentProfile, rolesConfig);
-
-    const roleState = getRowEffectiveState(r, roleBaseProfile, rolesConfig);
+        : currentState;
 
     const sameLevel = targetState.level === roleState.level;
     const sameScopes =
@@ -648,6 +765,7 @@ export function resetMatrixRowToRole(params: {
     row: params.row,
     nextLevel: roleState.level,
     nextSubScopes: roleState.subScopes,
+    nextSubScopeLevels: roleState.subScopeLevels,
   });
 }
 
@@ -656,18 +774,37 @@ export function applyRoleTemplateMatrixChange(params: {
   row: MatrixRowDefinition;
   nextLevel: MatrixAccessLevel;
   nextSubScopes?: string[];
+  nextSubScopeLevels?: Record<string, SubprocessAccessLevel>;
 }): string[] {
-  const { currentRolePerms, row, nextLevel, nextSubScopes = [] } = params;
+  const { currentRolePerms, row, nextLevel, nextSubScopes = [], nextSubScopeLevels } = params;
   const passthrough = extractPassthroughTokens(currentRolePerms);
   const roleProfile: PermissionProfileLike = { role: '__TEMPLATE__', custom_permissions: currentRolePerms };
   const tokens: string[] = [];
 
   for (const r of PERMISSION_MATRIX_ROWS) {
     if (r.kind === 'sysadmin_only') continue;
+    const currentState = getRowEffectiveState(r, roleProfile, []);
+
+    if (r.kind === 'subprocesses_view_edit') {
+      const targetSubLevels =
+        r.id === row.id
+          ? resolveTargetSubScopeLevels(r, nextLevel, currentState.subScopeLevels, nextSubScopeLevels)
+          : (currentState.subScopeLevels || {});
+      for (const sub of r.subScopes || []) {
+        const lvl = targetSubLevels[sub.id] ?? 'none';
+        if (lvl === 'edit') {
+          tokens.push(`${sub.id}.view`, `${sub.id}.edit`);
+        } else if (lvl === 'view') {
+          tokens.push(`${sub.id}.view`);
+        }
+      }
+      continue;
+    }
+
     const state =
       r.id === row.id
         ? { level: nextLevel, subScopes: nextSubScopes }
-        : getRowEffectiveState(r, roleProfile, []);
+        : currentState;
 
     if (r.kind === 'view_edit_approve') {
       if (state.level === 'approve') {

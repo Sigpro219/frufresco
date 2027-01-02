@@ -25,12 +25,14 @@ import {
     Calendar,
     DollarSign,
     Check,
-    AlertCircle
+    AlertCircle,
+    Eye
 } from 'lucide-react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 
 interface CadenaRadianReconciliationSubmoduleProps {
     onSyncComplete?: () => void;
+    canEdit?: boolean;
 }
 
 interface OrderRecord {
@@ -91,7 +93,7 @@ interface ReconciledItem {
     existingInvoiceNumber?: string;
 }
 
-export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: CadenaRadianReconciliationSubmoduleProps) {
+export default function CadenaRadianReconciliationSubmodule({ onSyncComplete, canEdit = true }: CadenaRadianReconciliationSubmoduleProps) {
     // Pestaña principal interna
     const [innerTab, setInnerTab] = useState<'reconciliation' | 'guide' | 'history'>('reconciliation');
     
@@ -229,6 +231,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
 
     // 2. Procesamiento del archivo Excel / CSV de Cadena o WorldOffice
     const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        if (!canEdit) return;
         const file = e.target.files?.[0];
         if (!file) return;
 
@@ -589,7 +592,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
 
     // 6. Aplicar Conciliación en Base de Datos (Persistir en Supabase)
     const handleApplyReconciliation = async () => {
-        if (reconciledItems.length === 0) return;
+        if (!canEdit || reconciledItems.length === 0) return;
 
         setSavingChanges(true);
         setSaveSuccessMessage(null);
@@ -924,9 +927,16 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                             <div>
                                 <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: '900', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '8px' }}>
                                     <UploadCloud size={18} style={{ color: '#0D7A57' }} /> Cargar Reporte de Facturación (Cadena S.A. o WorldOffice)
+                                    {!canEdit && (
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '999px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1', color: '#475569', fontSize: '0.72rem', fontWeight: 700 }}>
+                                            <Eye size={12} /> Solo consulta
+                                        </span>
+                                    )}
                                 </h3>
                                 <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.74rem', color: '#64748B' }}>
-                                    Arrastre o seleccione el archivo descargado (.xlsx, .xls o .csv). FruFresco cruzará automáticamente cada fila contra los pedidos físicos entregados.
+                                    {canEdit
+                                        ? 'Arrastre o seleccione el archivo descargado (.xlsx, .xls o .csv). FruFresco cruzará automáticamente cada fila contra los pedidos físicos entregados.'
+                                        : 'Modo lectura: puedes consultar el universo, filtros e historial de conciliación.'}
                                 </p>
                             </div>
 
@@ -950,43 +960,43 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                             </button>
                         </div>
 
-                        {/* Drag and Drop Zone */}
-                        <div 
-                            onClick={() => fileInputRef.current?.click()}
-                            style={{
-                                border: '2px dashed #CBD5E1',
-                                borderRadius: '12px',
-                                padding: '2rem',
-                                textAlign: 'center',
-                                cursor: 'pointer',
-                                backgroundColor: processingFile ? '#F8FAFC' : '#FAF5FF',
-                                transition: 'all 0.2s ease',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                                gap: '8px'
-                            }}
-                        >
-                            <input 
-                                ref={fileInputRef}
-                                type="file" 
-                                accept=".xlsx,.xls,.csv" 
-                                style={{ display: 'none' }}
-                                onChange={handleFileUpload}
-                            />
-                            
-                            <div style={{
-                                width: '48px',
-                                height: '48px',
-                                borderRadius: '50%',
-                                backgroundColor: '#F3E8FF',
-                                color: '#7E22CE',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center'
-                            }}>
-                                <FileSpreadsheet size={24} />
-                            </div>
+                        {canEdit && (
+                            <div 
+                                onClick={() => fileInputRef.current?.click()}
+                                style={{
+                                    border: '2px dashed #CBD5E1',
+                                    borderRadius: '12px',
+                                    padding: '2rem',
+                                    textAlign: 'center',
+                                    cursor: 'pointer',
+                                    backgroundColor: processingFile ? '#F8FAFC' : '#FAF5FF',
+                                    transition: 'all 0.2s ease',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    gap: '8px'
+                                }}
+                            >
+                                <input 
+                                    ref={fileInputRef}
+                                    type="file" 
+                                    accept=".xlsx,.xls,.csv" 
+                                    style={{ display: 'none' }}
+                                    onChange={handleFileUpload}
+                                />
+                                
+                                <div style={{
+                                    width: '48px',
+                                    height: '48px',
+                                    borderRadius: '50%',
+                                    backgroundColor: '#F3E8FF',
+                                    color: '#7E22CE',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center'
+                                }}>
+                                    <FileSpreadsheet size={24} />
+                                </div>
 
                             <div style={{ fontSize: '0.86rem', fontWeight: '800', color: '#1E293B' }}>
                                 {processingFile ? 'Procesando y cruzando con la base de datos...' : (fileName ? `Archivo cargado: ${fileName}` : 'Haga clic o arrastre el reporte de Cadena / WorldOffice aquí')}
@@ -995,6 +1005,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                                 Admite reportes oficiales de Cadena S.A. (Facture), WorldOffice Desktop o listados de facturación en Excel
                             </div>
                         </div>
+                        )}
                     </div>
 
                     {/* TARJETAS RESUMEN DE INDICADORES (KPIS) */}
@@ -1191,26 +1202,28 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                                     <Download size={13} /> Exportar Faltantes para Contabilidad (.xlsx)
                                 </button>
 
-                                <button
-                                    onClick={handleApplyReconciliation}
-                                    disabled={savingChanges}
-                                    style={{
-                                        backgroundColor: '#0D7A57',
-                                        color: 'white',
-                                        border: 'none',
-                                        padding: '0.45rem 1.15rem',
-                                        borderRadius: '8px',
-                                        fontWeight: '800',
-                                        fontSize: '0.74rem',
-                                        cursor: 'pointer',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '6px',
-                                        boxShadow: '0 2px 6px rgba(13, 122, 87, 0.25)'
-                                    }}
-                                >
-                                    <Check size={14} /> {savingChanges ? 'Guardando...' : 'Aplicar Conciliación en Base de Datos'}
-                                </button>
+                                {canEdit && (
+                                    <button
+                                        onClick={handleApplyReconciliation}
+                                        disabled={savingChanges}
+                                        style={{
+                                            backgroundColor: '#0D7A57',
+                                            color: 'white',
+                                            border: 'none',
+                                            padding: '0.45rem 1.15rem',
+                                            borderRadius: '8px',
+                                            fontWeight: '800',
+                                            fontSize: '0.74rem',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            boxShadow: '0 2px 6px rgba(13, 122, 87, 0.25)'
+                                        }}
+                                    >
+                                        <Check size={14} /> {savingChanges ? 'Guardando...' : 'Aplicar Conciliación en Base de Datos'}
+                                    </button>
+                                )}
                             </div>
                         </div>
                     )}
@@ -1464,8 +1477,9 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                                         <li><b>Buzón del Cliente & RADIAN:</b> Aunque Cadena la emita, si el cliente no recibe el correo o no se radica en su portal de proveedores, la factura nunca entrará a programación de pago.</li>
                                     </ol>
                                 </div>
-                                <p style={{ margin: 0, fontWeight: '700', color: '#DC2626' }}>
-                                    👉 Consecuencia: Pasan semanas, Cartera llama a cobrar, y el cliente contesta que nunca recibió la factura. Este submódulo existe para erradicar ese desfase y destapar qué facturas faltan en menos de 2 segundos.
+                                <p style={{ margin: 0, fontWeight: '700', color: '#DC2626', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <ArrowRight size={14} style={{ flexShrink: 0 }} />
+                                    <span>Consecuencia: Pasan semanas, Cartera llama a cobrar, y el cliente contesta que nunca recibió la factura. Este submódulo existe para erradicar ese desfase y destapar qué facturas faltan en menos de 2 segundos.</span>
                                 </p>
                             </div>
                         )}

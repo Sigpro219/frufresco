@@ -34,7 +34,7 @@ export async function GET(req: NextRequest) {
             return NextResponse.json({ error: auth.error }, { status: auth.status });
         }
         const canRead = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.invoicing',
+            'admin.commercial.billing.invoicing.operations.view',
             'admin.commercial.agreements',
             'admin.commercial.cost-matrix',
         ]);
@@ -246,7 +246,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: auth.error }, { status: auth.status });
         }
         const canWrite = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.invoicing',
+            'admin.commercial.billing.invoicing.operations.edit',
             'admin.commercial.agreements',
             'admin.commercial.cost-matrix',
         ]);

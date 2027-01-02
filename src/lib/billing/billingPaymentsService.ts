@@ -1,14 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { checkUserPermission, type RoleConfigLike } from '@/lib/auth/permissionUtils';
+import type { RoleConfigLike } from '@/lib/auth/permissionUtils';
 import { diffBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
-
-const BILLING_LEGACY_MAP: Record<string, string[]> = {
-    'admin.commercial.billing.invoicing': ['billing_invoicing_access', 'billing'],
-    'admin.commercial.billing.portfolio': ['billing_portfolio_access', 'billing'],
-    'admin.commercial.billing.config': ['billing_config_access', 'billing'],
-    'admin.commercial.agreements': ['agreements'],
-    'admin.commercial.cost-matrix': ['cost_matrix'],
-};
+import { checkBillingPermission, isBillingRuleActive } from '@/lib/billing/billingPermissions';
 
 export interface AllocationInput {
     invoice_id: string;
@@ -131,30 +124,7 @@ export function isBillingPermissionRuleActive(
     isDeny: boolean,
     nowMs: number = Date.now()
 ): boolean {
-    const expMatch = rule.match(/(?:#until:|#exp:|@until:|#expires:)([^\s]*)/i);
-    if (expMatch) {
-        const rawVal = expMatch[1] || '';
-        const calMatch = rawVal.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)/);
-        if (calMatch) {
-            const y = Number(calMatch[1]);
-            const m = Number(calMatch[2]);
-            const d = Number(calMatch[3]);
-            const check = new Date(Date.UTC(y, m - 1, d));
-            if (
-                check.getUTCFullYear() !== y ||
-                check.getUTCMonth() !== m - 1 ||
-                check.getUTCDate() !== d
-            ) {
-                return isDeny; // fecha calendario imposible (ej. 2026-02-31) -> fail-closed
-            }
-        }
-        const ts = rawVal ? Date.parse(rawVal) : Number.NaN;
-        if (Number.isNaN(ts)) {
-            return isDeny; // fail-closed: DENY malformado/vacío sigue denegando; ALLOW se descarta
-        }
-        if (nowMs > ts) return false;
-    }
-    return true;
+    return isBillingRuleActive(rule, isDeny, nowMs);
 }
 
 export async function hasBillingApiPermission(
@@ -197,37 +167,7 @@ export async function hasBillingApiPermission(
     const customPerms = Array.isArray(profile.custom_permissions) ? profile.custom_permissions : [];
     const profileLike = { role: effRole, custom_permissions: customPerms };
 
-    const stripMeta = (rule: string, isDeny: boolean): string =>
-        (isDeny ? rule.slice(1) : rule).replace(/(?:#until:|#exp:|@until:|#expires:).*$/i, '').trim();
-
-    for (const key of requiredKeys) {
-        const legacyAliases = BILLING_LEGACY_MAP[key] || [];
-        const hasActiveDeny = customPerms.some((raw) => {
-            const r = String(raw || '').trim();
-            if (!r.startsWith('-') || !isBillingPermissionRuleActive(r, true)) return false;
-            const clean = stripMeta(r, true);
-            return (
-                clean === key ||
-                legacyAliases.includes(clean) ||
-                clean === 'admin.commercial.billing' ||
-                clean === 'admin.commercial' ||
-                clean === 'admin' ||
-                clean === '*'
-            );
-        });
-        if (hasActiveDeny) continue;
-
-        if (checkUserPermission(profileLike, key, systemRoles)) return true;
-
-        const hasActiveLegacyAllow = customPerms.some((raw) => {
-            const r = String(raw || '').trim();
-            if (!r || r.startsWith('-') || !isBillingPermissionRuleActive(r, false)) return false;
-            return legacyAliases.includes(stripMeta(r, false));
-        });
-        if (hasActiveLegacyAllow) return true;
-    }
-
-    return false;
+    return requiredKeys.some((key) => checkBillingPermission(profileLike, key, systemRoles));
 }
 
 export interface RecalcInvoiceRow {

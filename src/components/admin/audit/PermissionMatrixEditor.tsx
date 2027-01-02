@@ -23,6 +23,7 @@ import {
   resetMatrixRowToRole,
   type MatrixAccessLevel,
   type MatrixRowDefinition,
+  type SubprocessAccessLevel,
 } from '@/lib/audit/permissionMatrixModel';
 import { resolveEffectiveNavItems } from '@/lib/audit/effectiveNav';
 import { formatBogotaDate } from '@/lib/dateUtils';
@@ -56,10 +57,16 @@ const LEVEL_LABELS: Record<MatrixAccessLevel, string> = {
   access: 'Activo',
 };
 
+const SUBPROCESS_LEVEL_LABELS: Record<SubprocessAccessLevel, string> = {
+  none: 'Sin acceso',
+  view: 'Consultar',
+  edit: 'Editar',
+};
+
 function getAllowedLevels(kind: MatrixRowDefinition['kind']): MatrixAccessLevel[] {
   if (kind === 'view_edit_approve') return ['none', 'view', 'edit', 'approve'];
   if (kind === 'view_edit') return ['none', 'view', 'edit'];
-  if (kind === 'toggle') return ['none', 'access'];
+  if (kind === 'toggle' || kind === 'subprocesses_view_edit') return ['none', 'access'];
   return ['none', 'access'];
 }
 
@@ -176,9 +183,15 @@ export function PermissionMatrixEditor({
     for (const row of PERMISSION_MATRIX_ROWS) {
       const baseEval = evaluateMatrixRow(row, { role: roleValue, custom_permissions: permissions }, rolesConfig);
       const draftEval = evaluateMatrixRow(row, { role: roleValue, custom_permissions: draftPerms }, rolesConfig);
+      const subLevelsChanged =
+        row.kind === 'subprocesses_view_edit' &&
+        (row.subScopes || []).some(
+          (s) => (baseEval.subScopeLevels?.[s.id] ?? 'none') !== (draftEval.subScopeLevels?.[s.id] ?? 'none')
+        );
       if (
         baseEval.level !== draftEval.level ||
-        baseEval.activeSubScopes.join('|') !== draftEval.activeSubScopes.join('|')
+        baseEval.activeSubScopes.join('|') !== draftEval.activeSubScopes.join('|') ||
+        subLevelsChanged
       ) {
         count += 1;
       }
@@ -198,7 +211,8 @@ export function PermissionMatrixEditor({
   const handleRowLevelChange = (
     row: MatrixRowDefinition,
     nextLevel: MatrixAccessLevel,
-    nextSubScopes?: string[]
+    nextSubScopes?: string[],
+    nextSubScopeLevels?: Record<string, SubprocessAccessLevel>
   ) => {
     if (isCoreAdminRole || isReadOnly || row.kind === 'sysadmin_only') return;
     if (mode === 'role') {
@@ -208,6 +222,7 @@ export function PermissionMatrixEditor({
           row,
           nextLevel,
           nextSubScopes,
+          nextSubScopeLevels,
         })
       );
       return;
@@ -220,6 +235,7 @@ export function PermissionMatrixEditor({
         row,
         nextLevel,
         nextSubScopes,
+        nextSubScopeLevels,
       })
     );
   };
@@ -589,6 +605,22 @@ export function PermissionMatrixEditor({
                               >
                                 {row.label}
                               </span>
+                              {row.kind === 'subprocesses_view_edit' && row.subScopes && (
+                                <span
+                                  style={{
+                                    fontSize: '0.67rem',
+                                    fontWeight: 700,
+                                    padding: '1px 6px',
+                                    borderRadius: '999px',
+                                    backgroundColor: evalState.activeSubScopes.length > 0 ? '#F0FDFA' : '#F1F5F9',
+                                    color: evalState.activeSubScopes.length > 0 ? '#0F766E' : '#64748B',
+                                    border: `1px solid ${evalState.activeSubScopes.length > 0 ? '#99F6E4' : '#E2E8F0'}`,
+                                    fontVariantNumeric: 'tabular-nums',
+                                  }}
+                                >
+                                  {evalState.activeSubScopes.length}/{row.subScopes.length}
+                                </span>
+                              )}
                               {row.kind === 'sysadmin_only' && (
                                 <span
                                   style={{
@@ -684,7 +716,11 @@ export function PermissionMatrixEditor({
                                     key={lvl}
                                     type="button"
                                     disabled={isDisabled}
-                                    onClick={() => handleRowLevelChange(row, lvl, evalState.activeSubScopes)}
+                                    onClick={() =>
+                                      row.kind === 'subprocesses_view_edit'
+                                        ? handleRowLevelChange(row, lvl, undefined, undefined)
+                                        : handleRowLevelChange(row, lvl, evalState.activeSubScopes)
+                                    }
                                     style={{
                                       padding: '4px 9px',
                                       borderRadius: '5px',
@@ -728,8 +764,112 @@ export function PermissionMatrixEditor({
                           </div>
                         </div>
 
+                        {/* Subprocesos granulares Sin acceso | Consultar | Editar */}
+                        {row.kind === 'subprocesses_view_edit' && row.subScopes && row.subScopes.length > 0 && (
+                          <div
+                            style={{
+                              marginTop: '8px',
+                              paddingTop: '8px',
+                              borderTop: '1px dashed #E2E8F0',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '6px',
+                            }}
+                          >
+                            {row.subScopes.map((sub) => {
+                              const currentSubLvl: SubprocessAccessLevel =
+                                evalState.subScopeLevels?.[sub.id] ?? 'none';
+                              const roleSubLvl: SubprocessAccessLevel =
+                                evalState.roleSubScopeLevels?.[sub.id] ?? 'none';
+                              const subCustomized =
+                                mode !== 'role' && mode !== 'readonly' && currentSubLvl !== roleSubLvl;
+                              return (
+                                <div
+                                  key={sub.id}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '8px',
+                                    flexWrap: 'wrap',
+                                    padding: '5px 8px',
+                                    borderRadius: '7px',
+                                    backgroundColor: subCustomized ? '#FFFBEB' : '#F8FAFC',
+                                    border: `1px solid ${subCustomized ? '#FDE68A' : '#E2E8F0'}`,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      fontSize: '0.74rem',
+                                      fontWeight: currentSubLvl === 'none' ? 500 : 700,
+                                      color: currentSubLvl === 'none' ? '#64748B' : '#0F172A',
+                                    }}
+                                  >
+                                    {sub.label}
+                                  </span>
+                                  <div
+                                    style={{
+                                      display: 'inline-flex',
+                                      borderRadius: '6px',
+                                      border: '1px solid #CBD5E1',
+                                      backgroundColor: '#FFFFFF',
+                                      padding: '2px',
+                                      gap: '2px',
+                                    }}
+                                  >
+                                    {(['none', 'view', 'edit'] as const).map((lvl) => {
+                                      const isActive = currentSubLvl === lvl;
+                                      const bg =
+                                        lvl === 'none'
+                                          ? '#475569'
+                                          : subCustomized
+                                            ? '#B45309'
+                                            : lvl === 'view'
+                                              ? '#0369A1'
+                                              : '#0F766E';
+                                      return (
+                                        <button
+                                          key={lvl}
+                                          type="button"
+                                          disabled={isDisabled}
+                                          onClick={() => {
+                                            const nextMap: Record<string, SubprocessAccessLevel> = {
+                                              ...(evalState.subScopeLevels || {}),
+                                              [sub.id]: lvl,
+                                            };
+                                            const anyActive = Object.values(nextMap).some((v) => v !== 'none');
+                                            handleRowLevelChange(
+                                              row,
+                                              anyActive ? 'access' : 'none',
+                                              undefined,
+                                              nextMap
+                                            );
+                                          }}
+                                          style={{
+                                            padding: '3px 8px',
+                                            borderRadius: '4px',
+                                            border: 'none',
+                                            fontSize: '0.7rem',
+                                            fontWeight: isActive ? 700 : 600,
+                                            cursor: isDisabled ? 'not-allowed' : 'pointer',
+                                            backgroundColor: isActive ? bg : 'transparent',
+                                            color: isActive ? '#FFFFFF' : '#475569',
+                                            opacity: isDisabled && !isActive ? 0.55 : 1,
+                                          }}
+                                        >
+                                          {SUBPROCESS_LEVEL_LABELS[lvl]}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         {/* Sub-scopes progresivos solo si el módulo está activo */}
-                        {row.subScopes && row.subScopes.length > 0 && isRowActive && (
+                        {row.kind !== 'subprocesses_view_edit' && row.subScopes && row.subScopes.length > 0 && isRowActive && (
                           <div
                             style={{
                               marginTop: '8px',

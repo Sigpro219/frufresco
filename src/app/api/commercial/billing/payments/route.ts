@@ -91,11 +91,11 @@ export async function GET(req: NextRequest) {
         }
 
         const allowed = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.portfolio',
+            'admin.commercial.billing.portfolio.ledger.view',
         ]);
         if (!allowed) {
             return NextResponse.json(
-                { error: 'Acceso denegado: requiere permiso admin.commercial.billing.portfolio' },
+                { error: 'Acceso denegado: requiere permiso admin.commercial.billing.portfolio.ledger.view' },
                 { status: 403 }
             );
         }
@@ -255,11 +255,11 @@ export async function POST(req: NextRequest) {
         }
 
         const allowed = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.portfolio',
+            'admin.commercial.billing.portfolio.ledger.edit',
         ]);
         if (!allowed) {
             return NextResponse.json(
-                { error: 'Acceso denegado: requiere permiso admin.commercial.billing.portfolio' },
+                { error: 'Acceso denegado: requiere permiso admin.commercial.billing.portfolio.ledger.edit' },
                 { status: 403 }
             );
         }
@@ -432,11 +432,11 @@ export async function PATCH(req: NextRequest) {
         }
 
         const allowed = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.portfolio',
+            'admin.commercial.billing.portfolio.ledger.edit',
         ]);
         if (!allowed) {
             return NextResponse.json(
-                { error: 'Acceso denegado: requiere permiso admin.commercial.billing.portfolio' },
+                { error: 'Acceso denegado: requiere permiso admin.commercial.billing.portfolio.ledger.edit' },
                 { status: 403 }
             );
         }

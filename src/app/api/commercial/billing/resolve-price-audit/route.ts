@@ -45,7 +45,7 @@ export async function POST(req: Request) {
             return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
         }
         const canResolve = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
-            'admin.commercial.billing.invoicing',
+            'admin.commercial.billing.invoicing.operations.edit',
             'admin.commercial.agreements',
             'admin.commercial.cost-matrix',
         ]);
