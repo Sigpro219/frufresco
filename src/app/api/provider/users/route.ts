@@ -1,7 +1,26 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase';
 import { parseSystemRolesSetting, resolveGovernanceActor } from '@/lib/audit/governanceAuth';
 import { insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
+import { validateRbacTokensSafe } from '@/lib/audit/canonicalOperationalRoles';
+import { extractDiscoveredRoleUsages } from '@/lib/audit/roleTemplateCatalog';
+
+const UpdatePermissionsSchema = z.object({
+    profileId: z.string().uuid(),
+    permissions: z.array(z.string().trim().min(1).max(160)).max(250),
+});
+
+const UpdateSystemRolesSchema = z.object({
+    roles: z.array(
+        z.object({
+            value: z.string().trim().min(2).max(80),
+            label: z.string().trim().min(1).max(120).optional(),
+            color: z.string().trim().max(32).optional(),
+            permissions: z.array(z.string().trim().min(1).max(160)).max(250),
+        })
+    ).min(2),
+});
 
 export const dynamic = 'force-dynamic';
 
@@ -41,10 +60,11 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: cError.message }, { status: 500 });
         }
 
-        // 2. Fetch all profiles
+        // 2. Fetch staff & collaborator-linked profiles (prevents 1,000-row PostgREST truncation on client profiles)
         const { data: profiles, error: pError } = await adminSupabase
             .from('profiles')
-            .select('id, collaborator_id, contact_name, company_name, phone, email, role, is_active, custom_permissions, created_at');
+            .select('id, collaborator_id, contact_name, company_name, phone, email, role, is_active, custom_permissions, created_at')
+            .or('collaborator_id.not.is.null,role.not.in.(b2b_client,b2c_client,client)');
 
         if (pError) {
             console.error('Error fetching profiles:', pError.message);
@@ -136,8 +156,13 @@ export async function GET(request: Request) {
             .maybeSingle();
 
         const systemRoles = parseSystemRolesSetting(settingData?.value);
+        const discoveredRoles = extractDiscoveredRoleUsages({
+            profiles: profiles || [],
+            collaborators: collaborators || [],
+            configuredRoleValues: systemRoles.map((r) => String(r?.value || '')),
+        });
 
-        return NextResponse.json({ pending, active, systemRoles }, { status: 200 });
+        return NextResponse.json({ pending, active, systemRoles, discoveredRoles }, { status: 200 });
     } catch (err: any) {
         console.error('Exception in GET users governance:', err.message);
         return NextResponse.json({ error: err.message || 'Server error' }, { status: 500 });
@@ -546,14 +571,56 @@ export async function POST(request: Request) {
 
             return NextResponse.json({ success: true }, { status: 200 });
         } else if (action === 'update-permissions') {
-            const { profileId, permissions } = body;
-            if (!profileId) {
-                return NextResponse.json({ error: 'Falta el profileId' }, { status: 400 });
+            const parsedPerm = UpdatePermissionsSchema.safeParse(body);
+            if (!parsedPerm.success) {
+                return NextResponse.json({ error: 'Payload inválido para update-permissions', details: parsedPerm.error.flatten() }, { status: 400 });
             }
+            const { profileId, permissions } = parsedPerm.data;
+            const { data: targetProf } = await adminSupabase
+                .from('profiles')
+                .select('id, role, custom_permissions, contact_name')
+                .eq('id', profileId)
+                .maybeSingle();
+
+            if (!targetProf) {
+                return NextResponse.json({ error: 'Perfil no encontrado' }, { status: 404 });
+            }
+
+            if (!isAdminRole(targetProf.role)) {
+                const tokenCheck = validateRbacTokensSafe(permissions, { allowHrSubScopes: true });
+                if (!tokenCheck.ok) {
+                    return NextResponse.json(
+                        { error: `Token RBAC prohibido: ${tokenCheck.forbiddenToken}` },
+                        { status: 403 }
+                    );
+                }
+            }
+
+            if (profileId === actor.userId) {
+                const losesAuditAccess = permissions.some((p) => {
+                    const clean = String(p || '').trim().toLowerCase();
+                    return (
+                        clean === '-*' ||
+                        clean === '-admin' ||
+                        clean === '-admin.dashboard' ||
+                        clean === '-admin.dashboard.audit'
+                    );
+                });
+                if (losesAuditAccess) {
+                    return NextResponse.json(
+                        { error: 'No puedes revocarte el acceso al módulo de Gobernanza.' },
+                        { status: 403 }
+                    );
+                }
+            }
+
+            const prevPerms = Array.isArray(targetProf.custom_permissions) ? targetProf.custom_permissions.map(String) : [];
+            const added = permissions.filter((p) => !prevPerms.includes(p));
+            const removed = prevPerms.filter((p) => !permissions.includes(p));
 
             const { error: pError } = await adminSupabase
                 .from('profiles')
-                .update({ custom_permissions: permissions || [] })
+                .update({ custom_permissions: permissions })
                 .eq('id', profileId);
 
             if (pError) {
@@ -565,7 +632,13 @@ export async function POST(request: Request) {
                 action: 'UPDATE_USER_PERMISSIONS',
                 module: 'GOVERNANCE_USERS',
                 collaboratorName: actor.actorName,
-                details: { targetProfileId: profileId, permissionsCount: Array.isArray(permissions) ? permissions.length : 0 },
+                details: {
+                    targetProfileId: profileId,
+                    targetName: targetProf.contact_name,
+                    added,
+                    removed,
+                    permissionsCount: permissions.length,
+                },
             });
 
             return NextResponse.json({ success: true, permissions }, { status: 200 });
@@ -627,15 +700,28 @@ export async function POST(request: Request) {
 
             return NextResponse.json({ success: true, role: cleanRole }, { status: 200 });
         } else if (action === 'update-system-roles') {
-            const incomingRoles = Array.isArray(body.roles) ? body.roles : null;
-            if (!incomingRoles) {
-                return NextResponse.json({ error: 'Formato inválido de system_roles.' }, { status: 400 });
+            const parsedRoles = UpdateSystemRolesSchema.safeParse(body);
+            if (!parsedRoles.success) {
+                return NextResponse.json({ error: 'Formato inválido de system_roles.', details: parsedRoles.error.flatten() }, { status: 400 });
             }
+            const incomingRoles = parsedRoles.data.roles;
 
-            const hasAdmin = incomingRoles.some((r: any) => String(r?.value || '').trim().toLowerCase() === 'admin');
-            const hasSysAdmin = incomingRoles.some((r: any) => String(r?.value || '').trim().toLowerCase() === 'sys_admin');
+            const hasAdmin = incomingRoles.some((r) => r.value.toLowerCase() === 'admin');
+            const hasSysAdmin = incomingRoles.some((r) => r.value.toLowerCase() === 'sys_admin');
             if (!hasAdmin || !hasSysAdmin) {
                 return NextResponse.json({ error: 'Poka-Yoke: Los roles núcleo admin y sys_admin no pueden eliminarse.' }, { status: 409 });
+            }
+
+            for (const r of incomingRoles) {
+                if (!isAdminRole(r.value)) {
+                    const tokenCheck = validateRbacTokensSafe(r.permissions, { allowHrSubScopes: true });
+                    if (!tokenCheck.ok) {
+                        return NextResponse.json(
+                            { error: `Token RBAC prohibido en rol "${r.value}": ${tokenCheck.forbiddenToken}` },
+                            { status: 403 }
+                        );
+                    }
+                }
             }
 
             const { data: currentSetting } = await adminSupabase
@@ -644,21 +730,42 @@ export async function POST(request: Request) {
                 .eq('key', 'system_roles')
                 .maybeSingle();
 
-            const existingRoles = parseSystemRolesSetting(currentSetting?.value) as any[];
-            const existingByValue = new Map<string, any>();
+            interface SystemRoleRecord {
+                value: string;
+                label?: string;
+                color?: string;
+                permissions?: string[];
+            }
+
+            const existingRoles = parseSystemRolesSetting(currentSetting?.value) as SystemRoleRecord[];
+            const existingByValue = new Map<string, SystemRoleRecord>();
             for (const ex of existingRoles) {
                 if (ex?.value) existingByValue.set(String(ex.value).trim().toLowerCase(), ex);
             }
 
-            const mergedRoles = incomingRoles.map((inc: any) => {
+            const roleDiffs: Array<{ role: string; added: string[]; removed: string[]; isNew?: boolean }> = [];
+
+            const mergedRoles = incomingRoles.map((inc) => {
                 const rawVal = String(inc?.value || '').trim();
                 const prev = existingByValue.get(rawVal.toLowerCase());
+                const nextPerms = Array.isArray(inc?.permissions) ? inc.permissions.map(String) : [];
+                const prevPerms = Array.isArray(prev?.permissions) ? prev.permissions.map(String) : [];
+                const added = nextPerms.filter((p) => !prevPerms.includes(p));
+                const removed = prevPerms.filter((p) => !nextPerms.includes(p));
+                if (!prev || added.length > 0 || removed.length > 0) {
+                    roleDiffs.push({
+                        role: prev?.value || rawVal,
+                        added,
+                        removed,
+                        ...(prev ? {} : { isNew: true }),
+                    });
+                }
                 return {
                     ...(prev || {}),
                     value: prev?.value || rawVal,
                     label: String(inc?.label || prev?.label || rawVal).trim(),
                     color: String(inc?.color || prev?.color || '#64748B').trim(),
-                    permissions: Array.isArray(inc?.permissions) ? inc.permissions : [],
+                    permissions: nextPerms,
                 };
             });
 
@@ -674,7 +781,11 @@ export async function POST(request: Request) {
                 action: 'UPDATE_SYSTEM_ROLES',
                 module: 'GOVERNANCE_USERS',
                 collaboratorName: actor.actorName,
-                details: { rolesCount: mergedRoles.length },
+                details: {
+                    rolesCount: mergedRoles.length,
+                    changedRolesCount: roleDiffs.length,
+                    roleDiffs,
+                },
             });
 
             return NextResponse.json({ success: true, systemRoles: mergedRoles }, { status: 200 });
@@ -682,8 +793,9 @@ export async function POST(request: Request) {
 
         return NextResponse.json({ error: 'Acción no válida' }, { status: 400 });
 
-    } catch (err: any) {
-        console.error('Exception in POST users governance:', err.message);
-        return NextResponse.json({ error: err.message || 'Server error' }, { status: 500 });
+    } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Server error';
+        console.error('Exception in POST users governance:', message);
+        return NextResponse.json({ error: message }, { status: 500 });
     }
 }

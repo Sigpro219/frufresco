@@ -18,6 +18,7 @@ export interface GovernanceProfileLike {
 export interface SystemRoleConfig {
     value: string;
     label?: string;
+    color?: string;
     permissions?: string[];
 }
 

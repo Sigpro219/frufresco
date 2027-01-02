@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
@@ -18,6 +19,7 @@ import {
   Share2,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Unlock,
   UserCheck,
   Users,
@@ -26,8 +28,17 @@ import {
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import type { RoleConfigLike } from '@/lib/auth/permissionUtils';
+import {
+  NON_STAFF_ROLE_KEYS,
+  buildRoleTemplateCatalog,
+  canonicalizeDiscoveredRoleKey,
+  upsertRoleTemplateInList,
+  type DiscoveredRoleUsage,
+  type RoleCatalogEntry,
+} from '@/lib/audit/roleTemplateCatalog';
 import { PermissionMatrixEditor } from './PermissionMatrixEditor';
 import { RbacGuideCollapsible } from './RbacGuideCollapsible';
+import { RoleTemplateCombobox } from './RoleTemplateCombobox';
 
 interface PendingRequest {
   id: string;
@@ -115,6 +126,7 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
   const [draftUserPerms, setDraftUserPerms] = useState<string[]>([]);
 
   // Roles template editor
+  const [discoveredRoles, setDiscoveredRoles] = useState<DiscoveredRoleUsage[]>([]);
   const [selectedRoleValue, setSelectedRoleValue] = useState<string>('LIDER DE CARTERA');
   const [draftRolePerms, setDraftRolePerms] = useState<string[]>([]);
   const [newRoleName, setNewRoleName] = useState('');
@@ -139,15 +151,34 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
       setPending(data.pending || []);
       setActiveUsers(data.active || []);
       const rolesList: SystemRoleItem[] = Array.isArray(data.systemRoles) ? data.systemRoles : [];
+      const discoveredList: DiscoveredRoleUsage[] = Array.isArray(data.discoveredRoles) ? data.discoveredRoles : [];
       setSystemRoles(rolesList);
+      setDiscoveredRoles(discoveredList);
 
-      const currentRoleObj =
-        rolesList.find((r) => r.value === selectedRoleValue) ||
-        rolesList.find((r) => !['admin', 'sys_admin', 'b2b_client', 'b2c_client'].includes(String(r.value || '').toLowerCase())) ||
-        rolesList[0];
-      if (currentRoleObj) {
-        setSelectedRoleValue(currentRoleObj.value);
-        setDraftRolePerms(Array.isArray(currentRoleObj.permissions) ? currentRoleObj.permissions : []);
+      const freshCatalog = buildRoleTemplateCatalog({
+        systemRoles: rolesList,
+        discoveredUsages: discoveredList,
+        includeUnconfigured: true,
+        includeCanonicalFallback: true,
+      });
+
+      const prevNorm = String(selectedRoleValue || '').trim().toLowerCase();
+      const preserved = freshCatalog.find((e) => e.value.toLowerCase() === prevNorm);
+      const defaultEntry =
+        preserved ||
+        freshCatalog.find(
+          (e) =>
+            e.hasTemplate &&
+            !['admin', 'sys_admin', 'b2b_client', 'b2c_client', 'client'].includes(e.value.toLowerCase())
+        ) ||
+        freshCatalog[0];
+      if (defaultEntry) {
+        setSelectedRoleValue(defaultEntry.value);
+        setDraftRolePerms(
+          defaultEntry.hasTemplate
+            ? [...defaultEntry.permissions]
+            : [...defaultEntry.suggestedPermissions]
+        );
       }
     } catch (e: any) {
       setError(e.message || 'Error cargando datos.');
@@ -235,13 +266,39 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
     });
   }, [activeUsers, searchQuery, sortKey, sortDir]);
 
+  const roleCatalog = useMemo(
+    () =>
+      buildRoleTemplateCatalog({
+        systemRoles,
+        discoveredUsages: discoveredRoles,
+        includeUnconfigured: true,
+        includeCanonicalFallback: true,
+      }),
+    [systemRoles, discoveredRoles]
+  );
+
+  const selectedRoleEntry = useMemo(
+    () =>
+      roleCatalog.find(
+        (e) => e.value.toLowerCase() === String(selectedRoleValue || '').trim().toLowerCase()
+      ) || null,
+    [roleCatalog, selectedRoleValue]
+  );
+
+  const unconfiguredCount = useMemo(
+    () => roleCatalog.filter((e) => !e.hasTemplate).length,
+    [roleCatalog]
+  );
+
   const roleOptions = useMemo(() => {
     const set = new Set<string>(['sys_admin']);
     systemRoles.forEach((r) => {
-      if (r.value && !['b2b_client', 'b2c_client'].includes(r.value)) set.add(r.value);
+      const val = String(r.value || '').trim();
+      if (val && !NON_STAFF_ROLE_KEYS.has(val.toLowerCase())) set.add(val);
     });
     activeUsers.forEach((u) => {
-      if (u.profile_role) set.add(u.profile_role);
+      const val = String(u.profile_role || '').trim();
+      if (val && !NON_STAFF_ROLE_KEYS.has(val.toLowerCase())) set.add(val);
     });
     return Array.from(set);
   }, [systemRoles, activeUsers]);
@@ -405,13 +462,24 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
     }
   };
 
+  const handleSelectRoleEntry = (entry: RoleCatalogEntry) => {
+    setSelectedRoleValue(entry.value);
+    setDraftRolePerms(
+      entry.hasTemplate ? [...entry.permissions] : [...entry.suggestedPermissions]
+    );
+  };
+
   const handleSaveRoleTemplate = async () => {
     setBusyKey('save-roles');
     setError(null);
     try {
-      const updatedRoles = systemRoles.map((r) =>
-        r.value === selectedRoleValue ? { ...r, permissions: draftRolePerms } : r
-      );
+      const targetEntry = selectedRoleEntry || {
+        value: selectedRoleValue,
+        label: selectedRoleValue,
+        color: '#0D7A57',
+      };
+      const wasNew = !selectedRoleEntry?.hasTemplate;
+      const updatedRoles = upsertRoleTemplateInList(systemRoles, targetEntry, draftRolePerms);
       const headers = await getAuthHeaders();
       const res = await fetch('/api/provider/users', {
         method: 'POST',
@@ -421,7 +489,11 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error guardando rol plantilla.');
       setSystemRoles(data.systemRoles || updatedRoles);
-      notifyOk(`Plantilla del rol "${selectedRoleValue}" guardada.`);
+      notifyOk(
+        wasNew
+          ? `Plantilla "${targetEntry.value}" creada y guardada.`
+          : `Plantilla del rol "${targetEntry.value}" guardada.`
+      );
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -431,19 +503,38 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
 
   const handleCreateRoleTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = newRoleName.trim().toUpperCase();
+    const clean = canonicalizeDiscoveredRoleKey(
+      newRoleName,
+      systemRoles.map((r) => String(r.value || ''))
+    );
     if (!clean) return;
-    if (systemRoles.some((r) => String(r.value).toUpperCase() === clean)) {
-      setError('Ya existe un rol con ese nombre.');
+    if (clean.length < 2 || clean.length > 80) {
+      setError('El nombre del rol debe tener entre 2 y 80 caracteres.');
+      return;
+    }
+    if (systemRoles.some((r) => String(r.value).toLowerCase() === clean.toLowerCase())) {
+      setError('Ya existe una plantilla configurada con ese nombre.');
       return;
     }
     setBusyKey('create-role');
     setError(null);
     try {
-      const updatedRoles: SystemRoleItem[] = [
-        ...systemRoles,
-        { value: clean, label: clean, color: '#0284C7', permissions: [] },
-      ];
+      const catalogMatch = roleCatalog.find(
+        (entry) => entry.value.toLowerCase() === clean.toLowerCase()
+      );
+      const targetEntry = catalogMatch
+        ? {
+            value: catalogMatch.value,
+            label: catalogMatch.label,
+            color: catalogMatch.color,
+          }
+        : {
+            value: clean,
+            label: clean,
+            color: '#0284C7',
+          };
+      const initialPerms = catalogMatch ? [...catalogMatch.suggestedPermissions] : [];
+      const updatedRoles = upsertRoleTemplateInList(systemRoles, targetEntry, initialPerms);
       const headers = await getAuthHeaders();
       const res = await fetch('/api/provider/users', {
         method: 'POST',
@@ -453,11 +544,11 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Error creando rol.');
       setSystemRoles(data.systemRoles || updatedRoles);
-      setSelectedRoleValue(clean);
-      setDraftRolePerms([]);
+      setSelectedRoleValue(targetEntry.value);
+      setDraftRolePerms(initialPerms);
       setNewRoleName('');
       setCreatingRole(false);
-      notifyOk(`Rol "${clean}" creado. Configura sus permisos en la matriz y guarda.`);
+      notifyOk(`Rol "${targetEntry.value}" creado. Configura sus permisos en la matriz y guarda.`);
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -561,6 +652,22 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
               }}
             >
               <Sliders size={14} /> Roles Plantilla ({systemRoles.length})
+              {unconfiguredCount > 0 && (
+                <span
+                  style={{
+                    marginLeft: '2px',
+                    padding: '1px 6px',
+                    borderRadius: '9999px',
+                    fontSize: '0.67rem',
+                    fontWeight: 800,
+                    backgroundColor: '#FEF3C7',
+                    color: '#92400E',
+                    border: '1px solid #FCD34D',
+                  }}
+                >
+                  +{unconfiguredCount} sin plantilla
+                </span>
+              )}
             </button>
           </div>
 
@@ -814,24 +921,14 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
         /* Sub-tab Roles Plantilla */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', padding: '16px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <label style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0F172A' }}>Rol Plantilla:</label>
-              <select
-                value={selectedRoleValue}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setSelectedRoleValue(val);
-                  const found = systemRoles.find((r) => r.value === val);
-                  setDraftRolePerms(Array.isArray(found?.permissions) ? found!.permissions : []);
-                }}
-                style={{ padding: '7px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.84rem', fontWeight: 700 }}
-              >
-                {systemRoles.map((r) => (
-                  <option key={r.value} value={r.value}>
-                    {r.label || r.value} ({r.value})
-                  </option>
-                ))}
-              </select>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '1 1 420px' }}>
+              <label style={{ fontSize: '0.82rem', fontWeight: 800, color: '#0F172A', whiteSpace: 'nowrap' }}>Rol Plantilla:</label>
+              <RoleTemplateCombobox
+                entries={roleCatalog}
+                selectedValue={selectedRoleValue}
+                onSelect={handleSelectRoleEntry}
+                emptyHint="Sin coincidencias — puedes crearlo con el botón + Nuevo Rol."
+              />
 
               <button
                 type="button"
@@ -848,9 +945,46 @@ export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: U
               onClick={handleSaveRoleTemplate}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#0D7A57', color: '#FFFFFF', fontSize: '0.82rem', fontWeight: 800, cursor: 'pointer' }}
             >
-              <Save size={15} /> {busyKey === 'save-roles' ? 'Guardando...' : 'Guardar Plantilla de Rol'}
+              <Save size={15} /> {busyKey === 'save-roles' ? 'Guardando...' : !selectedRoleEntry?.hasTemplate ? 'Crear y Guardar Plantilla' : 'Guardar Plantilla de Rol'}
             </button>
           </div>
+
+          {selectedRoleEntry && !selectedRoleEntry.hasTemplate && (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: '10px',
+                border: '1px solid #FCD34D',
+                backgroundColor: '#FFFBEB',
+                color: '#78350F',
+                fontSize: '0.79rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {selectedRoleEntry.isCanonicalOperational ? (
+                  <Sparkles size={15} style={{ color: '#B45309', flexShrink: 0 }} />
+                ) : (
+                  <AlertCircle size={15} style={{ color: '#B45309', flexShrink: 0 }} />
+                )}
+                <span>
+                  {selectedRoleEntry.isCanonicalOperational
+                    ? `Sugerencia canónica · sin guardar en BD (${selectedRoleEntry.suggestedPermissions.length} permisos mínimos precargados).`
+                    : 'Cargo en uso sin plantilla parametrizada aún en Gobernanza.'}
+                  {selectedRoleEntry.rawVariants.length > 0 && (
+                    <> Variantes agrupadas: <strong>{selectedRoleEntry.rawVariants.join(', ')}</strong>.</>
+                  )}
+                </span>
+              </div>
+              <span style={{ fontWeight: 700, fontSize: '0.74rem' }}>
+                {selectedRoleEntry.activeProfilesCount} cuentas · {selectedRoleEntry.activeCollaboratorsCount} colab.
+              </span>
+            </div>
+          )}
 
           {creatingRole && (
             <form onSubmit={handleCreateRoleTemplate} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px', borderRadius: '10px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0' }}>

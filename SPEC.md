@@ -27705,3 +27705,284 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-719.4`: Durante `loading === true` no quedan cifras viejas visibles en KPIs 1–4 ni en *Participación Mixta por Canal* (skeleton `.shimmer` manteniendo alturas, sin `animate-pulse`, y hover bloqueado).
 - `GC-719.5`: Las barras de *Participación Mixta por Canal* reemplazan `title` nativo por un popover React `#0F172A` fuera del track `overflow: 'hidden'` (`pointerEvents: 'none'`, `maxWidth: '100%'`, contraste WCAG en utilidades `<= 0` y soporte `onFocus`/`onBlur`), sincronizado con las 3 tarjetas inferiores.
 - `GC-719.6`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/commercial/commercialBi718.test.ts tests/commercial/commercialBi719.test.ts`, `npm.cmd run bdd-guard` y `node scripts/audit-bogota-dates.mjs` en `EXIT 0`, certificados por `/goldfish`.
+
+### Escenario 720 — Independencia Total de Facturación y Cartera & Gobernanza Granular Consultar/Editar por Subproceso (UI + API + RLS) (`v1.9.720`, 2027-01-02)
+
+#### Contexto & Alcance
+- **Alcance:** Arquitectura Full-Stack (Helper compartido `src/lib/billing/billingPermissions.ts` + Motor RBAC `permissionMatrixModel.ts`/`PermissionMatrixEditor.tsx` + Navegación/Guards + APIs `/api/commercial/billing/*` + Migración SQL aditiva Expand-Only en Supabase + suite `tests/audit/billingPortfolio720.test.ts` + ajuste de conteos estructurales en `tests/audit/rbac716.test.ts`).
+- **Problema resuelto:**
+  1. Hoy Facturación y Cartera conviven acoplados en un monolito (`/admin/commercial/billing`, `src/app/admin/commercial/billing/page.tsx`) bajo un único enlace de menú (`Facturación y Cartera`) y una única fila en Gobernanza (`admin.commercial.billing`), haciendo que Cartera se perciba como un apéndice de Facturación (y mostrando tabs de Facturación como `Conciliación Cadena & RADIAN` y `Excedentes Báscula` sin compuerta a usuarios de Cartera).
+  2. La pestaña `Configuración` mezcla parámetros fiscales DIAN/World Office con `Control Mora y Cupo B2B` (`billing_credit_guard_mode`), que pertenece operativamente al **Líder de Cartera**.
+  3. Los subprocesos de Facturación y Cartera carecían de distinción real **Solo Consulta (`Consultar` = `.view`)** vs. **Escritura (`Editar` = `.edit`)** respaldada de extremo a extremo (UI + API + PostgreSQL RLS).
+
+#### 1. Taxonomía Canónica de Permisos, Helper Compartido y Cero Lockout (`src/lib/billing/billingPermissions.ts`)
+Se definen **2 módulos hermanos independientes** dentro del área `'3. Comercial y Finanzas'`, con **7 subprocesos** de 3 estados (`none` = Sin acceso, `view` = Consultar, `edit` = Editar):
+
+| Módulo | Ruta | Subproceso (`id`) | Claves Efectivas | Propiedad Operativa |
+|---|---|---|---|---|
+| **Facturación** | `/admin/commercial/billing` | `admin.commercial.billing.invoicing.operations` | `.view` / `.edit` | Operación & Cortes (`Por Facturar`, `Lotes`, `Historial`, `Devoluciones`) |
+| **Facturación** | `/admin/commercial/billing` | `admin.commercial.billing.invoicing.radian` | `.view` / `.edit` | Conciliación Cadena & RADIAN (`CadenaRadianReconciliationSubmodule.tsx`) |
+| **Facturación** | `/admin/commercial/billing` | `admin.commercial.billing.invoicing.overweight` | `.view` / `.edit` | Excedentes Báscula (`OverweightBillingArbitrationModal.tsx`) |
+| **Facturación** | `/admin/commercial/billing` | `admin.commercial.billing.config` | `.view` / `.edit` | Configuración Fiscal DIAN / World Office / Ventana de Gracia / SLA |
+| **Cartera & Crédito** | `/admin/commercial/portfolio` | `admin.commercial.billing.portfolio.ledger` | `.view` / `.edit` | Libro Mayor, Recaudos & Edades (incluye Detalle por Factura) |
+| **Cartera & Crédito** | `/admin/commercial/portfolio` | `admin.commercial.billing.portfolio.dossiers` | `.view` / `.edit` | Fichas B2B & Cupos de Crédito (incluye impresión `print-credit/[id]`) |
+| **Cartera & Crédito** | `/admin/commercial/portfolio` | `admin.commercial.billing.portfolio.credit_policy` | `.view` / `.edit` | Política Mora y Cupo B2B (`app_settings.key = 'billing_credit_guard_mode'`) |
+
+- **Fuente Única Compartida Cliente/Servidor (`src/lib/billing/billingPermissions.ts`, sin React ni `'use client'`):**
+  - Exporta constantes canónicas:
+    - `BILLING_LEGACY_TOKENS = ['billing', 'billing_invoicing_access', 'billing_portfolio_access', 'billing_config_access'] as const`
+    - `BILLING_SUBPROCESS_KEYS = { operations: 'admin.commercial.billing.invoicing.operations', radian: 'admin.commercial.billing.invoicing.radian', overweight: 'admin.commercial.billing.invoicing.overweight', config: 'admin.commercial.billing.config' } as const`
+    - `PORTFOLIO_SUBPROCESS_KEYS = { ledger: 'admin.commercial.billing.portfolio.ledger', dossiers: 'admin.commercial.billing.portfolio.dossiers', creditPolicy: 'admin.commercial.billing.portfolio.credit_policy' } as const`
+    - `BILLING_VIEW_KEYS`: los 4 `.view` de Facturación.
+    - `PORTFOLIO_VIEW_KEYS`: los 3 `.view` de Cartera.
+  - Exporta `resolveBillingLegacyAliases(requiredPerm: string): string[]`:
+    - Si `requiredPerm` inicia con `'admin.commercial.billing.invoicing'` → `['billing_invoicing_access', 'billing']`.
+    - Si inicia con `'admin.commercial.billing.portfolio'` → `['billing_portfolio_access', 'billing']`.
+    - Si inicia con `'admin.commercial.billing.config'` → `['billing_config_access', 'billing']`.
+    - En cualquier otro caso → `[]`.
+  - Exporta `checkBillingPermission(profile: PermissionProfileLike | null, requiredPerm: string, rolesConfig?: RoleConfigLike[]): boolean`:
+    1. Si `!profile` → `false`; si `profile.role` normalizado es `'admin'` o `'sys_admin'` → `true`.
+    2. Evalúa denegaciones explícitas activas (`-`, respetando vigencia `#until:`/`#exp:`/`@until:`/`#expires:` con fail-closed en fecha inválida/malformada) en `profile.custom_permissions`:
+       - Bloquea si `clean === requiredPerm`, o `requiredPerm.startsWith(clean + '.')`, o si `requiredPerm.endsWith('.edit')` y `clean === requiredPerm.slice(0, -5) + '.view'` *(negar `.view` también bloquea `.edit`)*, o `legacyAliases.includes(clean)`, o `clean` pertenece a `['admin.commercial.billing', 'admin.commercial', 'admin', '*']`.
+       - *(Nota: si el admin puso manualmente `-admin.commercial.billing` en BD sigue funcionando como bloqueo total, pero la Matriz UI nunca emite `-admin.commercial.billing`.)*
+    3. Evalúa `checkUserPermission(profile, requiredPerm, rolesConfig)`; si devuelve `true`, retorna `true`.
+    4. Puente transitorio legacy (cero lockout): si `legacyAliases.length > 0`, revisa tokens activos no-deny tanto en `profile.custom_permissions` **como** en la plantilla del rol correspondiente dentro de `rolesConfig` (`value` case-insensitive); si alguno coincide con `legacyAliases`, retorna `true`.
+  - **Consumidores obligatorios de `checkBillingPermission`:** `permissionMatrixModel.ts` (para filas `subprocesses_view_edit` de Facturación y Cartera), `effectiveNav.ts`, `admin/layout.tsx`, `billing/page.tsx`, `portfolio/page.tsx` y `billingPaymentsService.ts` (`hasBillingApiPermission` delega directamente en `checkBillingPermission`).
+- **Reglas de jerarquía y cero lockout en producción:**
+  - `.edit` implica `.view` en `checkUserPermission` (`src/lib/auth/permissionUtils.ts`) y en `public.has_hierarchical_permission` (PostgreSQL).
+  - Un perfil/rol existente con `admin.commercial.billing.invoicing` conserva `Editar` en `operations`, `radian` y `overweight`, y `Sin acceso` en `config` y Cartera.
+  - Un perfil/rol existente con `admin.commercial.billing.portfolio` (ej. `LIDER DE CARTERA`) conserva `Editar` en `ledger`, `dossiers` y **adquiere `Editar` en `credit_policy`**, manteniéndose en `Sin acceso` para los 4 subprocesos de Facturación.
+  - Un perfil/rol existente con `admin.commercial.billing.config` conserva `Editar` en `config` (DIAN/WO) y `Sin acceso` en Cartera (alineación estricta 1-a-1 entre Matriz UI y PostgreSQL RLS).
+  - **Invariante Zero-Trust Anti-Escalamiento por Prefijo Ascendente:** Toda compuerta de **escritura** (UI, API y RLS/RPC) exige estrictamente la clave hoja **`.edit`** (jamás un ancestro intermedio como `admin.commercial.billing`, `admin.commercial.billing.invoicing` o `admin.commercial.billing.portfolio`). Toda compuerta de **lectura** exige **`.view`**.
+  - **Invariante de Denegación Aislada entre Módulos:** Apagar Facturación a `none` sobre un usuario cuya plantilla base contenga `admin.commercial.billing` o `billing` emite negaciones únicamente sobre las 4 claves de Facturación (`operations`, `radian`, `overweight`, `config` y sus `.view`/`.edit`), **nunca** `-admin.commercial.billing` ni `-billing`, evitando apagar Cartera colateralmente.
+
+#### 2. Motor RBAC & UI de Gobernanza (`src/lib/audit/permissionMatrixModel.ts` + `src/components/admin/audit/PermissionMatrixEditor.tsx`)
+- **Tipos y catálogo en `src/lib/audit/permissionMatrixModel.ts`:**
+  - `MatrixRowKind = 'view_edit' | 'view_edit_approve' | 'toggle' | 'subprocesses_view_edit' | 'sysadmin_only'`.
+  - `export type SubprocessAccessLevel = 'none' | 'view' | 'edit'`.
+  - `EvaluatedMatrixRow` añade `subScopeLevels?: Record<string, SubprocessAccessLevel>` y `roleSubScopeLevels?: Record<string, SubprocessAccessLevel>`.
+  - En `PERMISSION_MATRIX_ROWS`, reemplazar la fila única `admin.commercial.billing` por **2 filas independientes** dentro de `'3. Comercial y Finanzas'` (`PERMISSION_MATRIX_ROWS.length`: `28` → **`29`**):
+    1. `id: 'admin.commercial.billing'`, `label: 'Facturación'`, `kind: 'subprocesses_view_edit'`, `baseKey: 'admin.commercial.billing.invoicing'`, `emitBaseKeyWhenAllSelected: false`, `subScopes`: `[operations, radian, overweight, config]`.
+    2. `id: 'admin.commercial.portfolio'`, `label: 'Cartera & Crédito'`, `kind: 'subprocesses_view_edit'`, `baseKey: 'admin.commercial.billing.portfolio'`, `emitBaseKeyWhenAllSelected: false`, `subScopes`: `[ledger, dossiers, credit_policy]`.
+  - `MATRIX_MANAGED_KEYS` incluye explícitamente: `'admin.commercial.billing'`, `'admin.commercial.billing.invoicing'`, `'admin.commercial.billing.portfolio'`, `'admin.commercial.billing.config'`, todas las claves `.view`/`.edit` de los 7 subprocesos **y los 4 tokens legacy** `...BILLING_LEGACY_TOKENS` (`billing`, `billing_invoicing_access`, `billing_portfolio_access`, `billing_config_access`), evitando que `extractPassthroughTokens` los preserve vivos tras desactivar módulos.
+  - `getChildRowBaseKeys` para `'admin.commercial'` limpia `'admin.commercial.billing'` (cubriendo toda la rama `admin.commercial.billing.*`, incluida Cartera), `'admin.commercial.inventory'`, `'admin.commercial.clients'` y `...BILLING_LEGACY_TOKENS`.
+- **Evaluación y cálculo de diffs en `permissionMatrixModel.ts`:**
+  - `getRowEffectiveState` para `kind === 'subprocesses_view_edit'`: evalúa cada `sub` de `row.subScopes` usando `checkBillingPermission` (si `sub.id.startsWith('admin.commercial.billing.')`, o `checkUserPermission` para futuros módulos): `'edit'` si satisface `${sub.id}.edit`; si no, `'view'` si satisface `${sub.id}.view`; si no, `'none'`. El `level` agregado es `'access'` si al menos un subproceso es `!== 'none'`, o `'none'` en caso contrario; `activeSubScopes` lista los IDs `!== 'none'`; devuelve también `subScopeLevels`.
+  - `evaluateMatrixRow`: compara `level`, `activeSubScopes` y `subScopeLevels` contra `roleOnly`; `findRowCustomExpiry` busca vencimientos `#until:` en `sub.id`, `${sub.id}.view` y `${sub.id}.edit`.
+  - `getKeysForRowState` para `kind === 'subprocesses_view_edit'` construye las claves por subproceso:
+    - `'edit'` → `allows: [`${sub.id}.view`, `${sub.id}.edit`], denies: []`
+    - `'view'` → `allows: [`${sub.id}.view`], denies: [`${sub.id}.edit`]`
+    - `'none'` → `allows: [], denies: [sub.id, `${sub.id}.view`, `${sub.id}.edit`]`
+  - `applyMatrixRowChange`: acepta `nextSubScopeLevels?: Record<string, SubprocessAccessLevel>`.
+    - Si se pasa `nextSubScopeLevels`, cualquier subproceso omitido en el mapa hereda su estado efectivo actual (nunca se apaga silenciosamente a `'none'`).
+    - Si no se pasa `nextSubScopeLevels`: `nextLevel === 'access'` fija todos los subprocesos en `'edit'`; `nextLevel === 'none'` fija todos en `'none'`.
+    - El diff de `subprocesses_view_edit` se calcula **subproceso por subproceso** comparando `targetSubLevel` vs `roleSubLevel`: emite `+k` para allows ausentes en el rol y `-k` para denies únicamente cuando `roleSubLevel !== 'none'` (así, bajar un solo subproceso de `edit` → `view` sobre un rol con `admin.commercial.billing.portfolio` emite `-sub.id.edit` y mantiene intactos los subprocesos hermanos; bajarlo a `none` emite `[-sub.id, -sub.id.view, -sub.id.edit]`, sin emitir jamás `-admin.commercial.billing` ni `-billing`).
+  - `resetMatrixRowToRole`: invoca `applyMatrixRowChange` pasando `nextSubScopeLevels: roleState.subScopeLevels` para restaurar la fila exactamente al baseline del rol.
+  - `applyRoleTemplateMatrixChange`: acepta `nextSubScopeLevels?: Record<string, SubprocessAccessLevel>`; por cada subproceso activo emite `[`${sub.id}.view`, `${sub.id}.edit`]` si `'edit'` o `[`${sub.id}.view`]` si `'view'`, y jamás emite `'admin.commercial.billing'` ni tokens legacy.
+- **UI en `src/components/admin/audit/PermissionMatrixEditor.tsx`:**
+  - `getAllowedLevels`: retorna `['none', 'access']` para `kind === 'subprocesses_view_edit'` (conmutador rápido en cabecera de módulo).
+  - Ocultar el bloque legado de píldoras binarias (`row.subScopes && row.kind !== 'subprocesses_view_edit'`) para filas `subprocesses_view_edit`.
+  - Renderizar debajo de la cabecera del módulo una lista compacta de sub-filas (una por cada subproceso), cada una con su selector segmentado de 3 estados **`Sin acceso | Consultar | Editar`** (`none | view | edit`), más contador de activos en cabecera (ej. `2/4`).
+  - Actualizar `handleRowLevelChange` para aceptar opcionalmente `nextSubScopeLevels`, incluir comparación de `subScopeLevels` en `requestChangedCount`, soportar los 4 modos (`'user' | 'role' | 'request' | 'readonly'`) y mantener inline styles + `adminTheme.ts` + `lucide-react` (cero Tailwind, cero emojis).
+
+#### 3. Navegación Independiente, Traducciones y Route Guards
+- **`src/lib/audit/effectiveNav.ts`:**
+  - Usa `checkBillingPermission` sobre `BILLING_VIEW_KEYS` y `PORTFOLIO_VIEW_KEYS` (importados de `src/lib/billing/billingPermissions.ts`):
+    - Emite `{ id: 'admin.commercial.billing', label: 'Facturación', href: '/admin/commercial/billing', group: 'admin' }` si `BILLING_VIEW_KEYS.some((k) => checkBillingPermission(profile, k, rolesConfig))`.
+    - Emite `{ id: 'admin.commercial.portfolio', label: 'Cartera', href: '/admin/commercial/portfolio', group: 'admin' }` si `PORTFOLIO_VIEW_KEYS.some((k) => checkBillingPermission(profile, k, rolesConfig))`.
+  - Queda prohibido usar `has('admin.commercial.billing')` genérico.
+- **`src/lib/translations.ts`:**
+  - `es`: `navBilling: 'Facturación'`, `navPortfolio: 'Cartera'`.
+  - `en`: `navBilling: 'Billing'`, `navPortfolio: 'Portfolio'`.
+- **`src/components/Navbar.tsx`:**
+  - Agregar `'portfolio'` en `hasPermission` (`effectiveNavIds.has('admin.commercial.portfolio')`) y en el arreglo `modules`.
+  - En dropdown desktop (`Gestión & Administración`), renderizar `<Link href="/admin/commercial/portfolio">` con icono `Wallet` (`lucide-react`) y `{t.navPortfolio}` como hermano independiente de `Facturación`.
+  - **Corrección obligatoria en menú móvil (`Navbar.tsx:1236–1250`):** Extraer `<Link href="/admin/commercial/billing">` fuera del bloque `{hasPermission('commercial') && (...)}` a su propio bloque `{hasPermission('billing') && (...)}` y añadir `{hasPermission('portfolio') && (<Link href="/admin/commercial/portfolio" ...>)}` como bloque independiente, garantizando que usuarios de solo Facturación o solo Cartera vean únicamente su módulo en móvil (y usuarios de solo Comercial no vean ninguno sin permiso).
+- **`src/app/admin/layout.tsx`:**
+  - Extender `ADMIN_ROUTE_PERM_GUARDS` con `anyPerms?: string[]` y evaluador `checkBillingPermission` cuando la clave comienza por `'admin.commercial.billing.'`, priorizando prefijos más largos:
+    1. `/admin/commercial/billing/print-credit` → `anyPerms: ['admin.commercial.billing.portfolio.dossiers.view', 'admin.commercial.billing.portfolio.ledger.view']`
+    2. `/admin/commercial/billing/print` → `anyPerms: ['admin.commercial.billing.invoicing.operations.view', 'admin.commercial.billing.portfolio.ledger.view']`
+    3. `/admin/commercial/portfolio` → `anyPerms: [...PORTFOLIO_VIEW_KEYS]`
+    4. `/admin/commercial/billing` → permite acceso si `BILLING_VIEW_KEYS.some(...)` **O** si la URL tiene query `assign_price=1` (enlace profundo desde `CommercialUnifiedDashboard.tsx`) y el usuario tiene `admin.commercial.agreements` o `admin.commercial.cost-matrix`.
+  - **Redirección segura sin `useSearchParams` ni side-effects en render:** Dentro de `useEffect` en `admin/layout.tsx` (leyendo `window.location.search` únicamente en cliente), si `pathname === '/admin/commercial/billing'` y (`search` incluye `tab=portfolio` **o** el usuario no tiene acceso a Facturación/assign_price pero sí satisface `PORTFOLIO_VIEW_KEYS`), ejecutar `router.replace('/admin/commercial/portfolio')` y mostrar spinner de redirección mientras transiciona (jamás usar `useSearchParams()` sin `<Suspense>` ni llamar `router.replace` durante el render).
+
+#### 4. Desacople de Interfaces (2 Módulos Hermanos, Cero Apéndices)
+- **Módulo 1 — Facturación (`src/app/admin/commercial/billing/page.tsx`):**
+  - Reemplazar las 3 banderas antiguas (que además filtraban acceso erróneo por `admin.commercial` en líneas `:951,:958,:965`) por las **8 banderas granulares** evaluadas exclusivamente con `checkBillingPermission`: `canViewOperations`, `canEditOperations`, `canViewRadian`, `canEditRadian`, `canViewOverweight`, `canEditOverweight`, `canViewConfig`, `canEditConfig` (más `canAssignOffAgreementCommercial` cuando llega `?assign_price=1` con `admin.commercial.agreements` o `admin.commercial.cost-matrix`).
+  - La barra superior renderiza **únicamente** los 4 submódulos autorizados de Facturación (`Facturación`, `Conciliación Cadena & RADIAN`, `Excedentes Báscula`, `Configuración Fiscal`), seleccionando automáticamente el primer tab con `.view` activo.
+  - **Limpieza quirúrgica de restos de Cartera y duplicados en `billing/page.tsx`:**
+    - Retirar completamente: import dinámico `PortfolioSubmodule`, tab `portfolio`, subtabs `invoices`/`dossiers`, `fetchDossiersData` (`:1468–1495`), `filteredDossiers` (`:2669`), estados/handlers/modales de expedientes (`dossiersDataMap`, `isDossierModalOpen`, `handleSaveDossier`, etc.) y `creditGuardMode` (`:1832,:1963,:5500,:9522`, removiendo su upsert de `handleSaveConfiguration`).
+    - Retirar la instancia duplicada muerta de `<OverweightBillingArbitrationModal>` dentro del `return` temprano de Acceso Restringido (`:5697`), dejando una sola instancia en el render principal (`:11877`) con `canEdit={canEditOverweight}`.
+    - Proteger **ambos** disparadores de Excedentes Báscula: el botón del dock (`:5884`) y el badge por pedido en la tabla (`:7771`) con `canViewOverweight` (si `!canViewOverweight`, no se permite abrir el modal).
+  - **Enforcement real de Solo Consulta (`.view` sin `.edit`):**
+    - Mostrar badge discreto `Solo consulta` (icono `Eye` de `lucide-react`) cuando el subproceso activo esté en lectura.
+    - En `operations` (`!canEditOperations`): ocultar/deshabilitar ejecución de cortes AM/PM/ADJ, asignación de precios `$0` (salvo flujo comercial explícito `canAssignOffAgreementCommercial`), liquidación de pedidos abiertos, creación de pedidos históricos, eliminación de cortes y aprobación/rechazo de devoluciones; conservar consulta, búsqueda, filtros, vista detalle e impresión de copias.
+    - En `CadenaRadianReconciliationSubmodule.tsx`: aceptar prop opcional `canEdit?: boolean` (default `true`); con `canEdit === false`, deshabilitar/ocultar carga de Excel Cadena, botón de sincronizar y escrituras en BD, manteniendo consulta del universo, filtros, historial y guía.
+    - En `OverweightBillingArbitrationModal.tsx`: aceptar prop opcional `canEdit?: boolean` (default `true`); con `canEdit === false`, **no ejecutar** `insert(autoMovements)` de auto-absorción al abrir ni habilitar botones `SÍ Cobrar` / `NO Cobrar`. *(Nota: la lectura de `app_settings.key = 'overweight_billing_threshold_cop'` en línea `86` se mantiene intacta como solo lectura.)*
+    - En `config` (`!canEditConfig`): inputs en `readOnly`/`disabled`, ocultar `Guardar Parámetros` y `Sincronizar WO`.
+- **Módulo 2 — Cartera & Crédito (`src/app/admin/commercial/portfolio/page.tsx` + `src/components/admin/portfolio/`):**
+  - Nueva ruta independiente (`'use client';` en línea 1, inline `style={{}}` + `src/lib/adminTheme.ts`, `lucide-react`, cero Tailwind, layout `1600px` con `galerias-sticky` de 3 niveles y `0px` gap).
+  - Evalúa 6 banderas granulares vía `checkBillingPermission`: `canViewLedger`, `canEditLedger`, `canViewDossiers`, `canEditDossiers`, `canViewCreditPolicy`, `canEditCreditPolicy`.
+  - Barra superior propia con los 3 submódulos autorizados (`?tab=ledger|dossiers|credit_policy`):
+    1. **Libro Mayor & Recaudos** (`ledger`): conmuta entre `Libro Mayor (Por Cliente / Recaudos)` (`PortfolioSubmodule.tsx` con nueva prop `canEdit?: boolean`) y `Detalle por Factura & Edades` (extraído a `src/components/admin/portfolio/PortfolioInvoicesView.tsx`, recibiendo `canEdit: boolean`). Con `canEdit === false`: ocultar `Registrar Recaudo`, `Importar RC WO`, `Anular Recaudo`, acciones de abono **y** el botón *"Marcar resuelto"* (`POST /api/orders/clear-reprint-flag`), manteniendo lectura, filtros aging y exportaciones de consulta.
+    2. **Fichas B2B & Cupos** (`dossiers`): extraído a `src/components/admin/portfolio/PortfolioDossiersSubmodule.tsx` (búsqueda, filtros `Todos / Aprobados / Radicados / Pendientes`, tabla sticky, modal de edición/creación y enlaces a `/admin/commercial/billing/print-credit/[id]` y `/admin/commercial/billing/print-credit/blank`). Con `canEdit === false`: ocultar `Nuevo Expediente` y `Editar`/`Guardar`, conservando consulta e impresión. *(Nota: el alta opcional de un perfil nuevo `profiles.insert` dentro de `handleSaveDossier` queda protegida por `canEditDossiers` en UI y conserva las políticas RLS vigentes de `profiles` sin alteraciones.)*
+    3. **Política Mora y Cupo B2B** (`credit_policy`): nuevo componente `src/components/admin/portfolio/PortfolioCreditPolicyTab.tsx` que lee y guarda `app_settings` (`key = 'billing_credit_guard_mode'`, `'alert' | 'block'`). Con `canEdit === false`, selector deshabilitado sin botón Guardar.
+  - Actualizar **ambos** enlaces de retorno y sus etiquetas en `src/app/admin/commercial/billing/print-credit/[id]/page.tsx` (`:106,:121,:372,:387,:389`) hacia `/admin/commercial/portfolio?tab=dossiers` (`Volver a Cartera` / `Cartera`).
+
+#### 5. Blindaje Backend: APIs + Migración SQL Expand-Only
+- **Helper Backend (`src/lib/billing/billingPaymentsService.ts`):**
+  - `hasBillingApiPermission` carga `profile` + `system_roles` (como hoy) y delega la evaluación de cada `key` en `checkBillingPermission(profileLike, key, systemRoles)` (unificando al 100% la lógica de alias legacy por prefijo, `system_roles`, denegaciones de padre y denegación de `.view` → `.edit` con el frontend).
+- **Compuertas exactas por API Route (`src/app/api/commercial/billing/*`):**
+  - `GET /api/commercial/billing/payments` → `['admin.commercial.billing.portfolio.ledger.view']` *(403 actualizado al token exacto)*.
+  - `POST /api/commercial/billing/payments` → `['admin.commercial.billing.portfolio.ledger.edit']` *(403 actualizado)*.
+  - `PATCH /api/commercial/billing/payments` → `['admin.commercial.billing.portfolio.ledger.edit']` *(403 actualizado)*.
+  - `POST /api/commercial/billing/payments/import-wo` → `['admin.commercial.billing.portfolio.ledger.edit']` *(403 actualizado)*.
+  - `GET /api/commercial/billing/assign-off-agreement-prices` → `['admin.commercial.billing.invoicing.operations.view', 'admin.commercial.agreements', 'admin.commercial.cost-matrix']` *(preserva flujo Comercial de Tarifas `$0` desde `CommercialUnifiedDashboard.tsx`)*.
+  - `POST /api/commercial/billing/assign-off-agreement-prices` → `['admin.commercial.billing.invoicing.operations.edit', 'admin.commercial.agreements', 'admin.commercial.cost-matrix']`.
+  - `POST /api/commercial/billing/liquidate-open-order` → `['admin.commercial.billing.invoicing.operations.edit', 'admin.commercial.agreements', 'admin.commercial.cost-matrix']`.
+  - `POST /api/commercial/billing/resolve-price-audit` → `['admin.commercial.billing.invoicing.operations.edit', 'admin.commercial.agreements', 'admin.commercial.cost-matrix']`.
+  - `GET /api/commercial/billing/sequence-override` → migrar autorización a `hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, ['admin.commercial.billing.config.view'])` *(elimina el bypass actual por `checkUserPermission(..., 'admin.commercial.billing')`)*.
+  - `POST /api/commercial/billing/sequence-override` → `hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, ['admin.commercial.billing.config.edit'])`.
+  - `POST /api/commercial/billing/audit-pre-cut-prices` → conserva `verifyStaffBearer` (auditoría de solo lectura consumida desde Facturación y Comercial).
+  - `GET /api/commercial/billing/credit-status` → conserva `verifyStaffBearer` (consumido desde `/admin/orders/create`).
+  - `GET/POST /api/commercial/billing/historical-order` → conserva `canCreateHistoricalBillingOrder` (allowlist dedicada) + UI en Facturación exige además `canEditOperations`.
+  - `POST /api/orders/clear-reprint-flag` → conserva `verifyStaffBearer` (consumido por múltiples flujos operativos) y su botón en `PortfolioInvoicesView.tsx` se oculta cuando `!canEditLedger`.
+- **Migración SQL Aditiva (`supabase/migrations/20270102090000_escenario_720_billing_portfolio_granular_rbac.sql` — 14 dígitos, Expand-Only, 100% idempotente, aplicar en Sandbox y luego en Producción):**
+  1. `CREATE OR REPLACE FUNCTION public.has_billing_permission(user_id UUID, perm_key TEXT)`:
+     - Lee `role`, `is_active`, `custom_permissions` de `public.profiles` y parsea `app_settings.key = 'system_roles'` para obtener `r_perms` del rol.
+     - Resolución de `legacy_keys` por prefijo (`clean_req LIKE 'admin.commercial.billing.invoicing%'`, `portfolio%`, `config%`).
+     - Loop de denegación explícita (`-`) sobre `u_perms` con: `clean_p = clean_req OR clean_req LIKE clean_p || '.%' OR (clean_req LIKE '%.edit' AND clean_p = pg_catalog.left(clean_req, pg_catalog.length(clean_req) - 5) || '.view') OR clean_p = ANY(legacy_keys) OR clean_p IN ('admin.commercial.billing', 'admin.commercial', 'admin', '*')`.
+     - Evalúa `public.has_hierarchical_permission(user_id, clean_req)`.
+     - Puente transitorio legacy revisa tanto `u_perms` **como** `r_perms` (de `system_roles`) contra `legacy_keys`.
+  2. **Limpieza obligatoria (`DROP POLICY IF EXISTS`) de las 6 políticas `FOR ALL` vigentes** antes de crear las políticas explícitas `INSERT`/`UPDATE`/`DELETE` (cero colisión OR en PostgreSQL):
+     - `DROP POLICY IF EXISTS "Credit dossiers select portfolio config or owner" ON public.client_credit_dossiers;`
+     - `DROP POLICY IF EXISTS "Credit dossiers write portfolio or config" ON public.client_credit_dossiers;`
+     - `DROP POLICY IF EXISTS "Billing payments select staff or group" ON public.billing_payments;`
+     - `DROP POLICY IF EXISTS "Billing payments write portfolio" ON public.billing_payments;`
+     - `DROP POLICY IF EXISTS "Billing allocations select staff or group" ON public.billing_payment_allocations;`
+     - `DROP POLICY IF EXISTS "Billing allocations write portfolio" ON public.billing_payment_allocations;`
+     - `DROP POLICY IF EXISTS "Billing write billing_cuts" ON public.billing_cuts;`
+     - `DROP POLICY IF EXISTS "Billing write billing_invoices" ON public.billing_invoices;`
+     - `DROP POLICY IF EXISTS "Billing write billing_returns" ON public.billing_returns;`
+  3. **RLS `public.billing_payments` y `public.billing_payment_allocations`:**
+     - `SELECT`: `has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio.ledger.view')` OR `has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing.operations.view')` OR grupo cliente (`is_billing_profile_in_my_group`).
+     - Políticas explícitas `FOR INSERT`, `FOR UPDATE`, `FOR DELETE`: `has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio.ledger.edit')`.
+  4. **RLS `public.client_credit_dossiers`:**
+     - `SELECT`: `has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio.dossiers.view')` OR `has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio.ledger.view')` OR `profile_id = auth.uid()` *(sin `config.view`, alineado 1-a-1 con Matriz UI)*.
+     - Políticas explícitas `FOR INSERT`, `FOR UPDATE`, `FOR DELETE`: `has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio.dossiers.edit')`.
+  5. **RPCs & RLS de Facturación (`emit_billing_invoices_batch`, `rewind_billing_sequence_on_cut_delete`, `billing_cuts`, `billing_invoices`, `billing_returns`):**
+     - Ambos RPCs SECURITY DEFINER exigen `has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing.operations.edit')`.
+     - `billing_cuts` políticas explícitas `FOR INSERT`, `FOR UPDATE`, `FOR DELETE`: `admin.commercial.billing.invoicing.operations.edit`.
+     - `billing_invoices` políticas explícitas `FOR INSERT`, `FOR UPDATE`, `FOR DELETE`: `admin.commercial.billing.invoicing.operations.edit` OR `admin.commercial.billing.invoicing.radian.edit` OR `admin.commercial.billing.portfolio.ledger.edit`.
+     - `billing_returns` políticas explícitas `FOR UPDATE` y `FOR DELETE`: `admin.commercial.billing.invoicing.operations.edit` OR `has_hierarchical_permission(auth.uid(), 'admin.customer-service')` *(preservando intactas `"Staff operational insert billing_returns"` y `"Clients insert pending billing returns"` para inserciones `pending`/`pending_review`, ya que ningún flujo UI inserta devoluciones pre-aprobadas)*.
+  6. **RLS `public.app_settings` (PRESERVANDO ÍNTEGRAMENTE ESCENARIO 709 `system_roles`):**
+     - Recrear `"App settings staff insert non-HR"`, `"App settings staff update non-HR"` y `"App settings staff delete non-HR"` excluyendo explícitamente **todas** estas claves:
+       `key LIKE 'hr_payroll_%' OR key LIKE 'hr_biometrics_%' OR key LIKE 'billing_%' OR key = 'system_roles' OR key = 'cadena_reconciliations_history' OR key IN ('employee_free_shipping_min', 'employee_delivery_fee')`.
+     - `"App settings billing insert"` y `"App settings billing update"` (para `key LIKE 'billing_%' OR key = 'cadena_reconciliations_history'`):
+       - `key = 'billing_credit_guard_mode'` → `has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio.credit_policy.edit')` *(alineado 1-a-1 con Matriz UI; el Líder de Cartera es dueño exclusivo de la política de mora/cupo)*.
+       - `key IN ('billing_invoice_next_number', 'billing_nc_next_number')` → `has_billing_permission(auth.uid(), 'admin.commercial.billing.config.edit')` OR `has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing.operations.edit')`.
+       - `key = 'cadena_reconciliations_history'` → `has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing.radian.edit')`.
+       - Resto `key LIKE 'billing_%'` → `has_billing_permission(auth.uid(), 'admin.commercial.billing.config.edit')`.
+     - `"App settings billing delete"`: `key LIKE 'billing_%'` AND `has_billing_permission(auth.uid(), 'admin.commercial.billing.config.edit')`.
+  - **Trade-off explícito de alcance RLS (`orders` / `order_items` / `inventory_movements`):** Las mutaciones de `CadenaRadianReconciliationSubmodule` sobre `orders.logistics_data` y de `OverweightBillingArbitrationModal` sobre `order_items`/`inventory_movements` se controlan mediante `canEdit` en UI (desactivando auto-absorción y botones en modo `Consultar`), conservando intactas las políticas operativas staff vigentes de `orders` e `inventory_movements` para no afectar picking, despacho ni compras.
+
+#### 6. Criterios de Aceptación (`GC-720.1` a `GC-720.7`)
+- `GC-720.1` (Matriz RBAC, Helper Compartido & Cero Lockout): `PERMISSION_MATRIX_ROWS` cuenta con 29 filas (`admin.commercial.billing` con 4 subprocesos y `admin.commercial.portfolio` con 3 subprocesos, ambos `subprocesses_view_edit`); `MATRIX_MANAGED_KEYS` incluye los 4 tokens `BILLING_LEGACY_TOKENS` (cero fuga en `extractPassthroughTokens`); `checkBillingPermission` resuelve alias legacy tanto en `custom_permissions` como en `rolesConfig`, respeta `-sub.id.view` bloqueando `.edit`, y apagar Facturación sobre un rol con `admin.commercial.billing` o `billing` jamás emite `-admin.commercial.billing` ni apaga Cartera; encender cualquier subproceso de Facturación o Cartera jamás enciende `Comercial`.
+- `GC-720.2` (Aislamiento real Consultar vs. Editar en TS y APIs): Un perfil con solo `.view` satisface `.view` y falla `.edit` en `checkBillingPermission` y `hasBillingApiPermission`; endpoints `POST`/`PATCH` de pagos, `import-wo`, `sequence-override` retornan `403` para usuarios `.view` y permiten operación para `.edit`; `assign-off-agreement-prices`, `liquidate-open-order` y `resolve-price-audit` preservan `admin.commercial.agreements` y `admin.commercial.cost-matrix`.
+- `GC-720.3` (Navegación & Guards Independientes): `resolveEffectiveNavItems`, `Navbar.tsx` (desktop y móvil extrayendo `billing` y `portfolio` fuera de `commercial`), `translations.ts` y `admin/layout.tsx` (redirect `?tab=portfolio` en `useEffect` sin `useSearchParams`) muestran y protegen `Facturación` (`/admin/commercial/billing`) y `Cartera` (`/admin/commercial/portfolio`) de forma independiente.
+- `GC-720.4` (Cero Apéndices en UI): `/admin/commercial/billing` elimina el tab `Cartera`, sus modales de expedientes, `creditGuardMode`, la instancia muerta de `<OverweightBillingArbitrationModal>` (`:5697`) y protege ambos botones de Excedentes (`:5884` y `:7771`); `/admin/commercial/portfolio` ofrece barra propia (`Libro Mayor & Recaudos`, `Fichas B2B & Cupos`, `Política Mora y Cupo B2B`) con `galerias-sticky`, inline styles + `adminTheme.ts`, Lucide icons, cero Tailwind y `'use client';` en línea 1; `print-credit/[id]` actualiza ambos enlaces y etiquetas hacia `/admin/commercial/portfolio?tab=dossiers`.
+- `GC-720.5` (Solo Consulta Real en UI): Con `.view` sin `.edit`, `OverweightBillingArbitrationModal` no ejecuta auto-absorción ni arbitraje, `CadenaRadianReconciliationSubmodule` no sincroniza, `PortfolioSubmodule` oculta registro/anulación/importación WO, `PortfolioInvoicesView` oculta *"Marcar resuelto"*, `PortfolioDossiersSubmodule` oculta creación/edición y `PortfolioCreditPolicyTab` muestra el modo en solo lectura.
+- `GC-720.6` (Migración SQL Idempotente & Preservación 709): `supabase/migrations/20270102090000_escenario_720_billing_portfolio_granular_rbac.sql` actualiza `has_billing_permission`, RPCs y RLS con claves `.view`/`.edit`, habilitando `billing_credit_guard_mode` para `portfolio.credit_policy.edit`.
+- `GC-720.7` (Compuertas & Actualización Controlada de `rbac716.test.ts`): Actualizar las 2 aserciones de conteo en `tests/audit/rbac716.test.ts` (`PERMISSION_MATRIX_ROWS.length`: `28` → `29` en `:20`, `allPages.length`: `73` → `74` en `:222`), y verificar `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/audit/rbac716.test.ts tests/audit/billingPortfolio720.test.ts` y `node scripts/audit-bogota-dates.mjs` en `EXIT 0`, certificados por `/goldfish` (Modo 1 Pre-Vuelo y Modo 2 Post-Vuelo).
+
+### Escenario 721 — Catálogo Unificado de Roles Plantilla con Combobox Buscador Fonético & Seed Operativo Idempotente (`2027-01-02`)
+> **Motivación del Gemba:** En `/admin/audit` → `Roles Plantilla`, el selector `<select>` nativo listaba únicamente los `11` roles presentes en `app_settings.system_roles` (dejando por fuera `COMPRADOR` y los demás cargos operativos/administrativos ya activos en `profiles` y `collaborators`), dificultando descubrir roles sin plantilla y navegar un catálogo creciente de `20+` roles.
+
+#### 1. Migración SQL Aditiva Expand-Only & Fail-Closed (`supabase/migrations/20270102093000_escenario_721_seed_operational_system_roles.sql`)
+- Archivo versionado de 14 dígitos, 100% idempotente y **Expand-Only** (Compuerta 5).
+- **Regla Fail-Closed obligatoria ante JSON corrupto:** Si `app_settings` (`key = 'system_roles'`) existe y no está vacío, debe parsearse a `jsonb` y validarse `pg_catalog.jsonb_typeof(v_existing) = 'array'`. Ante JSON malformado o tipo distinto a arreglo, **DEBE ejecutar `RAISE EXCEPTION`** (siguiendo el estándar de `20261229160000_escenario_695_ola1_security_checkout_segundas.sql:975`); queda **terminantemente prohibido** capturar `EXCEPTION WHEN OTHERS` para reiniciar silenciosamente `v_existing := '[]'::jsonb`.
+- Siembra en `public.app_settings` (`key = 'system_roles'`) las **9 plantillas operativas canónicas** idénticas a `CANONICAL_OPERATIONAL_ROLES` (`src/lib/audit/canonicalOperationalRoles.ts`):
+  1. `COMPRADOR` (`Comprador de Plaza`, `#0F766E`): `['ops.compras', 'ops.gastos']`
+  2. `CONDUCTOR` (`Conductor de Ruta`, `#1D4ED8`): `['ops.driver', 'ops.recogida']`
+  3. `AUX DE RUTA` (`Auxiliar de Ruta`, `#2563EB`): `['ops.driver', 'ops.recogida']`
+  4. `AUX DE BODEGA` (`Auxiliar de Bodega`, `#047857`): `['ops.picking.terminal', 'ops.recepcion', 'ops.procesados']`
+  5. `LIDER DE LISTA` (`Líder de Lista`, `#0D9488`): `['ops.picking', 'ops.picking.dashboard', 'ops.recepcion', 'ops.compras']`
+  6. `LIDER DE INVENTARIO` (`Líder de Inventario`, `#0369A1`): `['admin.commercial.inventory', 'ops.inventory', 'ops.recepcion', 'ops.recepcion.supervisor', 'ops.picking.dashboard']`
+  7. `COORDINADOR DE OPERACIONES` (`Coordinador de Operaciones`, `#B45309`): `['admin.transport.approve', 'admin.logistics.staging-spaces.edit', 'ops.rectificacion.approve', 'ops.control-caja.approve', 'ops.picking.dashboard', 'ops.compras', 'ops.recogida', 'ops.recepcion.supervisor', 'ops.roles.delegate']`
+  8. `GESTION DE PEDIDOS` (`Gestión de Pedidos`, `#4338CA`): `['admin.orders', 'admin.orders.history', 'admin.orders.create', 'admin.orders.loading', 'admin.orders.contingency', 'admin.clients.view']`
+  9. `ANALISTA DE CALIDAD` (`Analista de Calidad y PQR`, `#7C3AED`): `['admin.customer-service', 'admin.customer-service.novedades', 'admin.customer-service.rca', 'admin.customer-service.rnc', 'ops.devoluciones', 'ops.recepcion']`
+- Verifica `NOT EXISTS` insensible a mayúsculas y espacios (`pg_catalog.upper(pg_catalog.btrim(COALESCE(elem->>'value', '')))`) antes de anexar cada rol, preservando intactos los roles vigentes y siendo 100% compatible si la migración `716` se aplica antes o después. No modifica RLS de `system_exceptions` ni `has_hierarchical_permission` (alcance exclusivo del Escenario 716).
+
+#### 2. Tipos Base, Fuente Única de Alias & Motor Puro (`src/lib/audit/governancePolicy.ts`, `src/lib/audit/canonicalOperationalRoles.ts`, `src/lib/audit/roleTemplateCatalog.ts`)
+- **Extensión de tipo (`src/lib/audit/governancePolicy.ts:18-22`):** Añadir campo opcional `color?: string;` en `SystemRoleConfig` (retrocompatible con roles existentes sin `color`).
+- **Fuente única de alias operativos (`src/lib/audit/canonicalOperationalRoles.ts:169-189`):** Exportar `export const ROLE_ALIASES: Record<string, string>` (añadiendo `'AUX. BODEGA': 'AUX DE BODEGA'`, `'AUX BODEGA': 'AUX DE BODEGA'`, `'AUX. RUTA': 'AUX DE RUTA'`, `'AUX RUTA': 'AUX DE RUTA'`), manteniendo `mapCollaboratorRoleToCanonical` intacto (compatibilidad 100% con `tests/audit/rbac716.test.ts`). `roleTemplateCatalog.ts` importa `ROLE_ALIASES` y únicamente lo extiende con alias administrativos no privilegiados (`'AUX CONTABLE'`, `'AUXILIAR CONTABLE'`, `'AUX ADMINISTRATIVO'`, `'AUXILIAR ADMINISTRATIVO'`) — cero diccionarios duplicados.
+- **Motor puro compartido (`src/lib/audit/roleTemplateCatalog.ts` — sin React ni `'use client'`):**
+  - **Constantes de defaults:** `DEFAULT_TEMPLATE_COLOR = '#0D7A57'`, `DEFAULT_UNCONFIGURED_COLOR = '#64748B'`, `NON_STAFF_ROLE_KEYS = new Set(['b2b_client', 'b2c_client', 'client'])`, `SYSTEM_CORE_ROLE_KEYS = new Set(['admin', 'sys_admin'])`.
+  - **Contratos de tipos exportados:**
+    - `export type RoleCatalogGroup = 'system' | 'operations' | 'admin_hr' | 'clients' | 'unconfigured';`
+    - `export interface DiscoveredRoleUsage { value: string; activeProfilesCount: number; activeCollaboratorsCount: number; rawVariants: string[]; }`
+    - `export interface RoleCatalogEntry { value: string; label: string; color: string; group: RoleCatalogGroup; hasTemplate: boolean; isCanonicalOperational: boolean; permissions: string[]; suggestedPermissions: string[]; activeProfilesCount: number; activeCollaboratorsCount: number; rawVariants: string[]; }`
+    - `export interface ExtractDiscoveredRoleUsagesInput { profiles: Array<{ role?: string | null; is_active?: boolean | null }>; collaborators: Array<{ role?: string | null; employment_status?: string | null }>; configuredRoleValues: string[]; }`
+  - **Funciones puras obligatorias:**
+    - `normalizeRoleSearchText(val: string): string`: normalización NFD sin acentos, minúsculas, reemplazo de signos de puntuación (`[.\-_/]+` y caracteres no alfanuméricos → espacio `' '`), equivalencias fonéticas (`ce→se`, `ci→si`, `z→s`, `v→b`, `k→c`, `qu→c`) y colapso de espacios; `filterRoleTemplateCatalog` además compara sin espacios cuando el token de búsqueda carece de separadores (ej. `"rrhh"` coincide con `"RR-HH"`, `"aux bodega"` coincide con `"AUX. BODEGA"`).
+    - `formatRoleFallbackLabel(value: string): string`: convierte códigos en mayúsculas/guiones bajos a título legible en español (conservando siglas como `B2B`, `B2C`, `RR-HH`, `PQR`).
+    - `canonicalizeDiscoveredRoleKey(rawRole: string | null | undefined, configuredRoleValues: string[]): string`:
+      1. Trim + colapso de espacios + mayúsculas; si vacío o nulo retorna `''`.
+      2. Coincidencia exacta case-insensitive contra `configuredRoleValues` (conserva casing exacto de `admin`, `sys_admin`, `b2b_client`, `b2c_client`, etc.).
+      3. Normalización limpia de abreviaturas (`\bAUX\.\s*` → `'AUX '`) y consulta en `{ ...ROLE_ALIASES, ...ADMIN_SAFE_ALIASES }`.
+      4. **Guardrail Zero-Trust Anti-Escalamiento:** Queda terminantemente prohibido mapear texto libre (`ADMINISTRADOR`, `RR-HH`, `GERENTE`, `DIRECTOR`, `JEFE`) hacia roles privilegiados (`admin`, `sys_admin`, `JEFE DE TALENTO HUMANO`). Cualquier cargo no listado en alias seguros conserva su forma normalizada limpia en mayúsculas.
+    - `classifyRoleCatalogGroup(value: string, hasTemplate: boolean): RoleCatalogGroup`: comparación estrictamente case-insensitive (`norm = value.trim().toLowerCase()`): `!hasTemplate` → `'unconfigured'`; `SYSTEM_CORE_ROLE_KEYS.has(norm)` → `'system'`; `NON_STAFF_ROLE_KEYS.has(norm)` → `'clients'`; presencia case-insensitive en `CANONICAL_OPERATIONAL_ROLES` → `'operations'`; resto → `'admin_hr'`.
+    - `extractDiscoveredRoleUsages(input: ExtractDiscoveredRoleUsagesInput): DiscoveredRoleUsage[]`:
+      - Omite `role` nulo o vacío tras trim.
+      - Perfiles: cuenta solo `is_active !== false` cuyo `role` normalizado NO esté en `NON_STAFF_ROLE_KEYS`.
+      - Colaboradores: cuenta solo `String(employment_status || '').trim().toLowerCase() !== 'retirado'` (alineado 1:1 con `HrAccessDirectorySubtab.tsx:75`). **Regla anti-inflado de roles `system`:** si `canonicalizeDiscoveredRoleKey(c.role, configuredRoleValues)` cae en `SYSTEM_CORE_ROLE_KEYS` (`admin`/`sys_admin`), NO suma a `activeCollaboratorsCount` de esos roles núcleo (los roles `system` muestran únicamente cuentas reales de `profiles`).
+      - `rawVariants`: valores originales con `.trim()`, deduplicados case-insensitively (conservando la primera capitalización vista) y ordenados con `localeCompare('es', { sensitivity: 'base' })`.
+    - `buildRoleTemplateCatalog({ systemRoles, discoveredUsages, includeUnconfigured = true, includeCanonicalFallback = true })`:
+      - Construye mapa `usageByNorm` (`value.toLowerCase() → DiscoveredRoleUsage`) y `canonByNorm` (`CANONICAL_OPERATIONAL_ROLES`).
+      - **Paso 1 (Plantillas configuradas `systemRoles`):** `hasTemplate: true`, deduplicadas case-insensitive, `isCanonicalOperational: Boolean(canon)`, `suggestedPermissions: canon ? [...canon.permissions] : []`, `label: sr.label?.trim() || canon?.label || formatRoleFallbackLabel(sr.value)`, `color: sr.color?.trim() || canon?.color || DEFAULT_TEMPLATE_COLOR`, enriquecidas desde `usageByNorm` (`activeProfilesCount`, `activeCollaboratorsCount`, `rawVariants`).
+      - **Paso 2 (Canónicos operativos ausentes en `systemRoles`, si `includeCanonicalFallback`):** `hasTemplate: false`, `isCanonicalOperational: true`, `permissions: []`, `suggestedPermissions: [...canon.permissions]`, `label: canon.label`, `color: canon.color`, `group: 'unconfigured'`, **enriquecidas también desde `usageByNorm`** (`activeProfilesCount`, `activeCollaboratorsCount`, `rawVariants` — garantizando que `COMPRADOR` muestre sus cuentas/colaboradores reales antes y después de la migración).
+      - **Paso 3 (Resto de `discoveredUsages` ausentes, si `includeUnconfigured`):** omite claves en `NON_STAFF_ROLE_KEYS`; `hasTemplate: false`, `isCanonicalOperational: false`, `permissions: []`, `suggestedPermissions: []`, `label: formatRoleFallbackLabel(u.value)`, `color: DEFAULT_UNCONFIGURED_COLOR`, `group: 'unconfigured'`, con `activeProfilesCount`, `activeCollaboratorsCount` y `rawVariants`.
+      - Orden determinista: `system` → `operations` → `admin_hr` → `clients` → `unconfigured`, y alfabético español (`localeCompare('es', { sensitivity: 'base' })`) dentro de cada grupo.
+    - `filterRoleTemplateCatalog(entries: RoleCatalogEntry[], query: string): RoleCatalogEntry[]`: búsqueda multi-token (AND por espacio) con `normalizeRoleSearchText` (más coincidencia sin espacios para tokens compactos como `"rrhh"`) sobre `value`, `label`, `rawVariants`, etiqueta del grupo y descriptores (`sin plantilla`, `plantilla`, `canonico`).
+    - `upsertRoleTemplateInList(systemRoles, targetEntry, nextPermissions)`:
+      - Valida límites compatibles con `UpdateSystemRolesSchema` (`src/app/api/provider/users/route.ts:13-22`): `value` trimmed de `2..80` caracteres (lanza `Error` descriptivo si está fuera de rango), `label` trimmed truncado seguro a `1..120` caracteres (fallback `value`), `color` trimmed truncado a `32` caracteres (fallback `DEFAULT_TEMPLATE_COLOR`), `permissions` deduplicados no vacíos de `1..160` caracteres (máx. `250`).
+      - Si el rol existe en `systemRoles` (case-insensitive), actualiza sus `permissions` preservando `value` original; si no existe, lo anexa al arreglo preservando intactos los roles existentes (incluyendo `admin` y `sys_admin`).
+
+#### 3. Backend Aditivo & Anti-Truncamiento PostgREST (`src/app/api/provider/users/route.ts`)
+- En `GET /api/provider/users`:
+  - Filtrar `profiles` en SQL con `.or('collaborator_id.not.is.null,role.not.in.(b2b_client,b2c_client,client)')` para excluir cientos/miles de perfiles cliente no vinculados a colaboradores y prevenir truncamiento silencioso PostgREST (`1,000` filas), conservando el 100% de perfiles staff y cualquier perfil vinculado a un colaborador.
+  - Calcular `discoveredRoles` mediante `extractDiscoveredRoleUsages` reutilizando las colecciones `profiles`, `collaborators` y `systemRoles` ya cargadas (`0` queries adicionales) y devolver `{ pending, active, systemRoles, discoveredRoles }`.
+- `POST /api/provider/users` (`action: 'update-system-roles'`) conserva intactos su esquema Zod (`UpdateSystemRolesSchema`), guarda anti-eliminación de `admin`/`sys_admin`, denylist `validateRbacTokensSafe` y bitácora `UPDATE_SYSTEM_ROLES`.
+
+#### 4. Componente Combobox Buscador Reutilizable (`src/components/admin/audit/RoleTemplateCombobox.tsx`)
+- `'use client';` obligatorio en línea 1; `100%` iconos `lucide-react` (cero emojis Unicode); estilos inline consistentes con `THEME` (cero Tailwind).
+- **Props explícitas:** `entries: RoleCatalogEntry[]`, `selectedValue: string`, `onSelect: (entry: RoleCatalogEntry) => void`, `disabled?: boolean`, `placeholder?: string`, `emptyHint?: string`.
+- **Interacción & UX:**
+  - Trigger muestra punto de color, `label` + código `(value)`, pill de estado (`N permisos` o `Sin plantilla` en ámbar `#FEF3C7`/`#92400E`) y chevron.
+  - Popover (`zIndex: 60`, `maxHeight: '360px'`) con input de búsqueda auto-enfocado al abrir, botón limpiar (`X`), navegación por teclado (`ArrowDown`, `ArrowUp`, `Enter`, `Escape`) y cierre al clic exterior con limpieza de listener en `useEffect`.
+  - Lista agrupada con encabezados de sección (`Dirección y Sistema`, `Operación y Planta`, `Administración y Talento Humano`, `Clientes Externos`, `Roles en uso sin plantilla`) mostrando conteos (`X cuentas · Y colab.`) y estado (`N permisos` / `Sugerencia canónica` / `Sin plantilla`).
+  - Estado vacío renderiza `emptyHint` (default: `'No hay roles que coincidan con la búsqueda.'`).
+
+#### 5. Integración en `/admin/audit` y Espejo `/admin/hr`
+- **`src/components/admin/audit/UsersAndPermissionsTab.tsx`:**
+  - Almacena `discoveredRoles` desde `GET /api/provider/users` y memoriza `roleCatalog = buildRoleTemplateCatalog({ systemRoles, discoveredUsages: discoveredRoles, includeUnconfigured: true, includeCanonicalFallback: true })`.
+  - Reemplaza el `<select>` nativo de `Rol Plantilla` (`L819–834`) por `<RoleTemplateCombobox entries={roleCatalog} selectedValue={selectedRoleValue} onSelect={handleSelectRoleEntry} emptyHint="Sin coincidencias — puedes crearlo con el botón + Nuevo Rol." />`.
+  - En el botón sub-tab `Roles Plantilla`, mantiene `Roles Plantilla (${systemRoles.length})` y muestra pill ámbar `+${unconfiguredCount} sin plantilla` cuando `unconfiguredCount > 0`.
+  - Al seleccionar un rol con `!entry.hasTemplate`: carga `draftRolePerms = entry.suggestedPermissions`, muestra banner informativo indicando origen (`Sugerencia canónica` o `Cargo en uso sin plantilla` + `rawVariants` agrupados si aplica) y cambia el botón de guardado a **`Crear y Guardar Plantilla`** (vs **`Guardar Plantilla de Rol`**).
+  - Corrige `handleSaveRoleTemplate` usando `upsertRoleTemplateInList(systemRoles, selectedEntry, draftRolePerms)` (capturando y mostrando error legible si falla validación `2..80` chars) y sincronizando `systemRoles` sin pérdida silenciosa.
+  - **Cierre de colisiones de estado en `UsersAndPermissionsTab.tsx`:**
+    - `loadGovernanceData` (`L143–150`): construye el catálogo fresco antes de reconciliar `selectedRoleValue`; si `selectedRoleValue` existe en el catálogo fresco (incluso con `hasTemplate: false`), **preserva** la selección del usuario en vez de sobreescribirla; para el fallback inicial excluye `['admin', 'sys_admin', 'b2b_client', 'b2c_client', 'client']` de forma **case-insensitive**.
+    - `handleCreateRoleTemplate` (`L431–462`): canonicaliza `newRoleName` con `canonicalizeDiscoveredRoleKey`, valida `2..80` chars, bloquea si ya existe en `systemRoles` (`hasTemplate: true`), y si coincide con un rol `hasTemplate: false` de `roleCatalog` (ej. escribir `"comprador"` antes de correr el SQL) **hereda** su `label`, `color` y `suggestedPermissions` canónicos en lugar de crear una plantilla vacía con color genérico.
+    - `roleOptions` (`L238–247` — **Poka-Yoke Anti-Lockout**): excluye `NON_STAFF_ROLE_KEYS` (`b2b_client`, `b2c_client`, `client`) case-insensitive y expone **únicamente** roles con `hasTemplate: true` en `systemRoles` (más `'sys_admin'` y el `profile_role` actual de cada usuario activo para no romper opciones ya asignadas). Prohibido exponer roles `hasTemplate: false` en el selector de asignación de usuarios hasta que su plantilla sea guardada en `system_roles` (evita lockout silencioso a `0` permisos tras el retiro del fallback #4 en `permissionUtils.ts`).
+- **`src/components/hr/HrAccessDirectorySubtab.tsx` (Espejo Solo Lectura TH):**
+  - Filtra `profiles` en SQL con `.or('collaborator_id.not.is.null,role.not.in.(b2b_client,b2c_client,client)')` para prevenir truncamiento PostgREST de `1,000` filas.
+  - Calcula `discoveredUsages` desde `profRes.data` y `collabRes.data` ya cargados en `loadData()` (`0` queries extra) y construye `roleCatalog` con `includeUnconfigured: false, includeCanonicalFallback: false` (respetando la Frontera Soberana del Escenario 716: TH solo consulta plantillas oficiales parametrizadas en `/admin/audit`).
+  - Reemplaza el `<select>` nativo (`L419–436`) por `<RoleTemplateCombobox entries={roleCatalog} selectedValue={selectedRoleTemplate} onSelect={(e) => setSelectedRoleTemplate(e.value)} emptyHint="Sin coincidencias en las plantillas oficiales vigentes." />`.
+
+#### 6. Criterios de Aceptación (`GC-721.1` a `GC-721.6`)
+- `GC-721.1`: `canonicalizeDiscoveredRoleKey` reutiliza `ROLE_ALIASES` de `canonicalOperationalRoles.ts`, fusiona variantes (`AUX. BODEGA` + `AUX DE BODEGA` → `AUX DE BODEGA`, `AUX. CONTABLE` + `AUX CONTABLE` → `AUX CONTABLE`) y bloquea escalamiento Zero-Trust (`ADMINISTRADOR` jamás mapea a `admin`; `RR-HH` jamás mapea a `JEFE DE TALENTO HUMANO`; `collaborators.role` nunca infla `activeCollaboratorsCount` de `admin`/`sys_admin`).
+- `GC-721.2`: `buildRoleTemplateCatalog` expone sin duplicados todas las plantillas de `system_roles` (con defaults de `color`/`label`), las 9 operativas canónicas enriquecidas con `discoveredUsages` incluso cuando `hasTemplate: false` (`COMPRADOR` refleja cuentas/colaboradores reales) y los cargos descubiertos activos, excluyendo colaboradores `retirado`, perfiles inactivos y roles cliente (`b2b_client`, `b2c_client`, `client`) de conteos staff.
+- `GC-721.3`: `filterRoleTemplateCatalog` soporta búsqueda fonética, puntuación y multi-token (`"komprador"`, `"aux bodega"` contra `"AUX. BODEGA"`, `"rrhh"` contra `"RR-HH"`, `"sin plantilla"`, `"aux contable"`).
+- `GC-721.4`: `upsertRoleTemplateInList` valida longitudes Zod (`value` `2..80`, `label` `1..120`), actualiza plantillas existentes y anexa roles sin plantilla al guardar preservando `admin` y `sys_admin`.
+- `GC-721.5`: La migración `supabase/migrations/20270102093000_escenario_721_seed_operational_system_roles.sql` es 100% idempotente, Expand-Only, fail-closed (`RAISE EXCEPTION` ante JSON corrupto) y contiene exactamente las 9 plantillas operativas canónicas alineadas con `CANONICAL_OPERATIONAL_ROLES`.
+- `GC-721.6`: Compuertas en verde (`npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/audit/rbac716.test.ts tests/audit/roleTemplateCatalog721.test.ts`, `npm.cmd run bdd-guard`, `node scripts/audit-bogota-dates.mjs`), auditoría `/goldfish` Pre-Vuelo y Post-Vuelo, y verificación visual en vivo en `http://localhost:3001/admin/audit` (`COMPRADOR` y búsqueda fonética visibles con 0 errores de consola).
